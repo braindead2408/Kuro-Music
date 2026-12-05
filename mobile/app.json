@@ -1,0 +1,53 @@
+{
+  "expo": {
+    "name": "Kuro Music",
+    "slug": "kuro-music",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "scheme": "kuromusic",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#09090B",
+    "newArchEnabled": false,
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "app.kuromusic.mobile",
+      "infoPlist": {
+        "UIBackgroundModes": [
+          "audio"
+        ],
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": true
+        }
+      }
+    },
+    "android": {
+      "package": "app.kuromusic.mobile",
+      "adaptiveIcon": {
+        "backgroundColor": "#09090B"
+      },
+      "permissions": [
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+        "WAKE_LOCK",
+        "INTERNET",
+        "ACCESS_NETWORK_STATE"
+      ]
+    },
+    "plugins": [
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "usesCleartextTraffic": true
+          }
+        }
+      ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "e763b402-5647-40cd-adb3-401a9f93099e"
+      }
+    },
+    "owner": "braindead2408"
+  }
+}

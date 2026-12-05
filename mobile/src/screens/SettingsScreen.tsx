@@ -1,0 +1,567 @@
+import React, { useCallback, useEffect, useState } from "react";
+import {
+  ActivityIndicator,
+  Alert,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  View,
+} from "react-native";
+import {
+  Activity,
+  Disc3,
+  HardDrive,
+  Minus,
+  Plus,
+  Radio,
+  RefreshCw,
+  Server,
+  Sliders,
+  Trash2,
+  Wifi,
+  X,
+} from "lucide-react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { kuroApi } from "../api/client";
+import { offlineManager } from "../services/offlineManager";
+import { getActiveProfile, useAppStore } from "../store/useAppStore";
+import { formatBytes, theme } from "../theme/tokens";
+import type { HealthStatusDTO, QualityPreset } from "../types/music";
+import { YTMAuthWebViewModal } from "./YTMAuthWebViewModal";
+
+const QUALITY_OPTIONS: { value: QualityPreset; label: string }[] = [
+  { value: "original", label: "Original" },
+  { value: "medium", label: "192 kbps" },
+  { value: "low", label: "96 kbps" },
+];
+
+interface SettingsScreenProps {
+  onOpenConnect: () => void;
+  onOpenJam?: () => void;
+  onClose?: () => void;
+}
+
+export const SettingsScreen: React.FC<SettingsScreenProps> = ({
+  onOpenConnect,
+  onOpenJam,
+  onClose,
+}) => {
+  const insets = useSafeAreaInsets();
+  const wifiQuality = useAppStore((s) => s.wifiQuality);
+  const cellularQuality = useAppStore((s) => s.cellularQuality);
+  const offlineOnlyMode = useAppStore((s) => s.offlineOnlyMode);
+  const crossfadeEnabled = useAppStore((s) => s.crossfadeEnabled);
+  const crossfadeSeconds = useAppStore((s) => s.crossfadeSeconds);
+  const ytmConnected = useAppStore((s) => s.ytmConnected);
+  const ytmAccountLabel = useAppStore((s) => s.ytmAccountLabel);
+  const downloads = useAppStore((s) => s.downloads);
+
+  const setWifiQuality = useAppStore((s) => s.setWifiQuality);
+  const setCellularQuality = useAppStore((s) => s.setCellularQuality);
+  const setOfflineOnlyMode = useAppStore((s) => s.setOfflineOnlyMode);
+  const setCrossfade = useAppStore((s) => s.setCrossfade);
+  const setYtmAuthState = useAppStore((s) => s.setYtmAuthState);
+
+  const [ytmWebViewOpen, setYtmWebViewOpen] = useState(false);
+
+  const profile = getActiveProfile();
+  const downloadedItems = Object.values(downloads);
+  const cacheBytes = downloadedItems.reduce((sum, item) => sum + item.bytes, 0);
+
+  const [health, setHealth] = useState<HealthStatusDTO | null>(null);
+  const [diagLoading, setDiagLoading] = useState(false);
+  const [scanning, setScanning] = useState(false);
+
+  const loadDiagnostics = useCallback(async () => {
+    if (!profile || offlineOnlyMode) return;
+    setDiagLoading(true);
+    try {
+      const res = await kuroApi.getHealthAuthenticated();
+      setHealth(res);
+    } catch {
+      setHealth(null);
+    } finally {
+      setDiagLoading(false);
+    }
+  }, [profile, offlineOnlyMode]);
+
+  useEffect(() => {
+    loadDiagnostics();
+  }, [loadDiagnostics]);
+
+  const handleClearCache = () => {
+    Alert.alert(
+      "Clear Offline Cache",
+      `Remove all ${downloadedItems.length} downloaded tracks (${formatBytes(cacheBytes)})?`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Clear All",
+          style: "destructive",
+          onPress: () => offlineManager.clearAll(),
+        },
+      ]
+    );
+  };
+
+  const handleRescan = async () => {
+    setScanning(true);
+    try {
+      const res = await kuroApi.triggerLibraryScan();
+      Alert.alert(
+        "Scan Complete",
+        `Scanned ${res.scanned} files • Indexed ${res.indexed} • Removed ${res.removed}`
+      );
+      loadDiagnostics();
+    } catch {
+      Alert.alert("Scan Failed", "Only admin users can trigger a manual rescan.");
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const renderQualitySelector = (
+    title: string,
+    selected: QualityPreset,
+    onSelect: (q: QualityPreset) => void
+  ) => (
+    <View style={styles.qualityBlock}>
+      <Text style={styles.subLabel}>{title}</Text>
+      <View style={styles.segmentRow}>
+        {QUALITY_OPTIONS.map((opt) => {
+          const active = selected === opt.value;
+          return (
+            <Pressable
+              key={opt.value}
+              onPress={() => onSelect(opt.value)}
+              style={[styles.segmentBtn, active && styles.segmentBtnActive]}
+            >
+              <Text style={[styles.segmentText, active && styles.segmentTextActive]}>
+                {opt.label}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </View>
+  );
+
+  return (
+    <ScrollView
+      style={styles.root}
+      contentContainerStyle={{
+        paddingTop: insets.top + 14,
+        paddingBottom: 175,
+        paddingHorizontal: 18,
+      }}
+    >
+      <View style={styles.topBar}>
+        <Text style={styles.title}>Settings</Text>
+        {onClose && (
+          <Pressable onPress={onClose} hitSlop={10} style={styles.closeBtn}>
+            <X size={20} color={theme.colors.text.primary} />
+          </Pressable>
+        )}
+      </View>
+
+      {/* Connect YouTube Music Account */}
+      <View style={styles.card}>
+        <View style={styles.cardHeader}>
+          <Disc3 size={18} color="#EF4444" />
+          <Text style={styles.cardTitle}>YouTube Music Sync</Text>
+        </View>
+        <Text style={styles.rowPrimary}>
+          {ytmConnected
+            ? ytmAccountLabel ?? "Connected Google Account"
+            : "Not Connected"}
+        </Text>
+        <Text style={styles.rowSecondary}>
+          {ytmConnected
+            ? "Encrypted session syncs Liked Songs, playlists & two-way edits."
+            : "Sign in via sandboxed WebView to sync private playlists & Liked Music."}
+        </Text>
+        <View style={{ flexDirection: "row", gap: 8 }}>
+          <Pressable
+            onPress={() => setYtmWebViewOpen(true)}
+            style={[styles.secondaryBtn, { flex: 1 }]}
+          >
+            <Text style={styles.secondaryBtnText}>
+              {ytmConnected ? "Reconnect Google" : "Connect YouTube Music"}
+            </Text>
+          </Pressable>
+          {ytmConnected && (
+            <Pressable
+              onPress={async () => {
+                await kuroApi.disconnectYtmAuth().catch(() => {});
+                setYtmAuthState(false, null);
+              }}
+              style={[styles.secondaryBtn, { paddingHorizontal: 14 }]}
+            >
+              <Text style={[styles.secondaryBtnText, { color: theme.colors.accent.danger }]}>
+                Disconnect
+              </Text>
+            </Pressable>
+          )}
+        </View>
+      </View>
+
+      {/* Jam Session Launcher */}
+      {onOpenJam && (
+        <View style={styles.card}>
+          <View style={styles.cardHeader}>
+            <Radio size={18} color={theme.colors.accent.success} />
+            <Text style={styles.cardTitle}>Jam Session</Text>
+          </View>
+          <Text style={styles.rowSecondary}>
+            Start or join a real-time WebSocket listen-together queue with friends.
+          </Text>
+          <Pressable onPress={onOpenJam} style={styles.secondaryBtn}>
+            <Text style={styles.secondaryBtnText}>Open Jam Room</Text>
+          </Pressable>
+        </View>
+      )}
+
+      {/* Active Server Profile */}
+      <View style={styles.card}>
+        <View style={styles.cardHeader}>
+          <Server size={18} color={theme.colors.accent.default} />
+          <Text style={styles.cardTitle}>Server Connection</Text>
+        </View>
+        <Text style={styles.rowPrimary}>{profile?.name ?? "Not connected"}</Text>
+        <Text style={styles.rowSecondary}>
+          {profile ? `${profile.username} • ${profile.url}` : "Tap below to connect"}
+        </Text>
+        <Pressable onPress={onOpenConnect} style={styles.secondaryBtn}>
+          <Text style={styles.secondaryBtnText}>Manage Server Profiles</Text>
+        </Pressable>
+      </View>
+
+      {/* Gapless Playback & Crossfade */}
+      <View style={styles.card}>
+        <View style={styles.cardHeader}>
+          <Sliders size={18} color={theme.colors.accent.default} />
+          <Text style={styles.cardTitle}>Gapless &amp; Crossfade</Text>
+        </View>
+        <View style={styles.switchRow}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.rowPrimary}>Smooth Crossfade</Text>
+            <Text style={styles.rowSecondary}>
+              Gapless transitions with {crossfadeSeconds}s volume overlap
+            </Text>
+          </View>
+          <Switch
+            value={crossfadeEnabled}
+            onValueChange={(val) => setCrossfade(val, crossfadeSeconds)}
+            trackColor={{ false: "#27272A", true: theme.colors.accent.default }}
+            thumbColor="#FAFAFA"
+          />
+        </View>
+        {crossfadeEnabled && (
+          <View style={styles.stepperRow}>
+            <Text style={styles.subLabel}>Duration (1–12s)</Text>
+            <View style={styles.stepperControls}>
+              <Pressable
+                onPress={() => setCrossfade(true, crossfadeSeconds - 1)}
+                style={styles.stepBtn}
+              >
+                <Minus size={14} color={theme.colors.text.primary} />
+              </Pressable>
+              <Text style={styles.stepValue}>{crossfadeSeconds}s</Text>
+              <Pressable
+                onPress={() => setCrossfade(true, crossfadeSeconds + 1)}
+                style={styles.stepBtn}
+              >
+                <Plus size={14} color={theme.colors.text.primary} />
+              </Pressable>
+            </View>
+          </View>
+        )}
+      </View>
+
+      {/* Streaming Quality */}
+      <View style={styles.card}>
+        <View style={styles.cardHeader}>
+          <Wifi size={18} color={theme.colors.accent.secondary} />
+          <Text style={styles.cardTitle}>Streaming Quality</Text>
+        </View>
+        {renderQualitySelector("On Wi-Fi", wifiQuality, setWifiQuality)}
+        {renderQualitySelector("On Cellular", cellularQuality, setCellularQuality)}
+      </View>
+
+      {/* Offline Mode & Phone Cache Manager */}
+      <View style={styles.card}>
+        <View style={styles.cardHeader}>
+          <HardDrive size={18} color={theme.colors.accent.success} />
+          <Text style={styles.cardTitle}>Offline & Cache Manager</Text>
+        </View>
+
+        <View style={styles.switchRow}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.rowPrimary}>Offline Airplane Mode</Text>
+            <Text style={styles.rowSecondary}>Play only locally cached device files</Text>
+          </View>
+          <Switch
+            value={offlineOnlyMode}
+            onValueChange={setOfflineOnlyMode}
+            trackColor={{ false: "#27272A", true: theme.colors.accent.default }}
+            thumbColor="#FAFAFA"
+          />
+        </View>
+
+        <View style={styles.cacheSummary}>
+          <Text style={styles.rowPrimary}>
+            {downloadedItems.length} tracks cached ({formatBytes(cacheBytes)})
+          </Text>
+          {downloadedItems.length > 0 && (
+            <Pressable onPress={handleClearCache} style={styles.clearBtn}>
+              <Trash2 size={15} color={theme.colors.accent.danger} />
+              <Text style={styles.clearBtnText}>Clear</Text>
+            </Pressable>
+          )}
+        </View>
+      </View>
+
+      {/* Server Diagnostics */}
+      <View style={styles.card}>
+        <View style={styles.cardHeader}>
+          <Activity size={18} color={theme.colors.accent.warning} />
+          <Text style={styles.cardTitle}>Server Diagnostics</Text>
+          <Pressable onPress={loadDiagnostics} style={{ marginLeft: "auto" }} hitSlop={10}>
+            {diagLoading ? (
+              <ActivityIndicator size="small" color={theme.colors.text.secondary} />
+            ) : (
+              <RefreshCw size={16} color={theme.colors.text.secondary} />
+            )}
+          </Pressable>
+        </View>
+
+        {health ? (
+          <View style={styles.diagGrid}>
+            <View style={styles.diagRow}>
+              <Text style={styles.diagKey}>Version</Text>
+              <Text style={styles.diagVal}>v{health.version}</Text>
+            </View>
+            <View style={styles.diagRow}>
+              <Text style={styles.diagKey}>Indexed Tracks</Text>
+              <Text style={styles.diagVal}>{health.library_track_count}</Text>
+            </View>
+            <View style={styles.diagRow}>
+              <Text style={styles.diagKey}>Free Disk Space</Text>
+              <Text style={styles.diagVal}>
+                {formatBytes(health.disk_free_bytes)} / {formatBytes(health.disk_total_bytes)}
+              </Text>
+            </View>
+            <View style={styles.diagRow}>
+              <Text style={styles.diagKey}>yt-dlp</Text>
+              <Text style={styles.diagVal}>
+                {health.yt_dlp_available ? health.yt_dlp_version ?? "Ready" : "Missing"}
+              </Text>
+            </View>
+            <View style={styles.diagRow}>
+              <Text style={styles.diagKey}>ffmpeg</Text>
+              <Text style={styles.diagVal}>
+                {health.ffmpeg_available ? "Available" : "Missing"}
+              </Text>
+            </View>
+
+            {profile?.user.role === "admin" && (
+              <Pressable
+                onPress={handleRescan}
+                disabled={scanning}
+                style={styles.secondaryBtn}
+              >
+                <Text style={styles.secondaryBtnText}>
+                  {scanning ? "Scanning Library..." : "Trigger Library Rescan"}
+                </Text>
+              </Pressable>
+            )}
+          </View>
+        ) : (
+          <Text style={styles.rowSecondary}>
+            {offlineOnlyMode
+              ? "Diagnostics unavailable in Offline Mode."
+              : "Tap refresh to fetch live server diagnostics."}
+          </Text>
+        )}
+      </View>
+
+      <YTMAuthWebViewModal
+        visible={ytmWebViewOpen}
+        onClose={() => setYtmWebViewOpen(false)}
+      />
+    </ScrollView>
+  );
+};
+
+const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+    backgroundColor: theme.colors.bg.base,
+  },
+  title: {
+    color: theme.colors.text.primary,
+    ...theme.typography.h1,
+  },
+  topBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 16,
+  },
+  closeBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: theme.colors.bg.elevated,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  stepperRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: theme.colors.glass.borderSubtle,
+  },
+  stepperControls: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+  },
+  stepBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: theme.colors.glass.surfaceStrong,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  stepValue: {
+    color: theme.colors.text.primary,
+    fontSize: 14,
+    fontWeight: "700",
+    minWidth: 28,
+    textAlign: "center",
+  },
+  card: {
+    backgroundColor: theme.colors.bg.elevated,
+    borderRadius: theme.radius.lg,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: theme.colors.glass.borderSubtle,
+    marginBottom: 14,
+  },
+  cardHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    marginBottom: 12,
+  },
+  cardTitle: {
+    color: theme.colors.text.primary,
+    ...theme.typography.h3,
+  },
+  rowPrimary: {
+    color: theme.colors.text.primary,
+    fontSize: 15,
+    fontWeight: "600",
+  },
+  rowSecondary: {
+    color: theme.colors.text.secondary,
+    fontSize: 12,
+    marginTop: 2,
+  },
+  secondaryBtn: {
+    marginTop: 12,
+    paddingVertical: 10,
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.colors.glass.surface,
+    borderWidth: 1,
+    borderColor: theme.colors.glass.border,
+    alignItems: "center",
+  },
+  secondaryBtnText: {
+    color: theme.colors.text.primary,
+    fontSize: 13,
+    fontWeight: "600",
+  },
+  qualityBlock: {
+    marginBottom: 12,
+  },
+  subLabel: {
+    color: theme.colors.text.secondary,
+    fontSize: 12,
+    marginBottom: 6,
+  },
+  segmentRow: {
+    flexDirection: "row",
+    backgroundColor: theme.colors.bg.base,
+    borderRadius: theme.radius.md,
+    padding: 3,
+    gap: 4,
+  },
+  segmentBtn: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: theme.radius.sm,
+    alignItems: "center",
+  },
+  segmentBtnActive: {
+    backgroundColor: theme.colors.glass.surfaceStrong,
+  },
+  segmentText: {
+    color: theme.colors.text.muted,
+    fontSize: 12,
+    fontWeight: "600",
+  },
+  segmentTextActive: {
+    color: theme.colors.text.primary,
+  },
+  switchRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    marginBottom: 14,
+  },
+  cacheSummary: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: theme.colors.glass.borderSubtle,
+  },
+  clearBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: theme.radius.sm,
+    backgroundColor: "rgba(239, 68, 68, 0.14)",
+  },
+  clearBtnText: {
+    color: theme.colors.accent.danger,
+    fontSize: 12,
+    fontWeight: "700",
+  },
+  diagGrid: {
+    gap: 8,
+  },
+  diagRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+  },
+  diagKey: {
+    color: theme.colors.text.secondary,
+    fontSize: 13,
+  },
+  diagVal: {
+    color: theme.colors.text.primary,
+    fontSize: 13,
+    fontWeight: "600",
+  },
+});

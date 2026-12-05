@@ -1,0 +1,148 @@
+import React, { useEffect, useState } from "react";
+import { Modal, View } from "react-native";
+import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
+import { DarkTheme, NavigationContainer } from "@react-navigation/native";
+import { StatusBar } from "expo-status-bar";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
+import { SafeAreaProvider } from "react-native-safe-area-context";
+import TrackPlayer, { Event, useTrackPlayerEvents } from "react-native-track-player";
+import { GlassTabBar } from "./src/components/GlassTabBar";
+import { MiniPlayer } from "./src/components/MiniPlayer";
+import { NowPlayingSheet } from "./src/components/NowPlayingSheet";
+import { ConnectScreen } from "./src/screens/ConnectScreen";
+import { HomeScreen } from "./src/screens/HomeScreen";
+import { JamSessionModal } from "./src/screens/JamSessionScreen";
+import { LibraryScreen } from "./src/screens/LibraryScreen";
+import { SearchScreen } from "./src/screens/SearchScreen";
+import { SettingsScreen } from "./src/screens/SettingsScreen";
+import { YTMusicScreen } from "./src/screens/YTMusicScreen";
+import { audioPlayer } from "./src/services/audioPlayer";
+import { useAppStore } from "./src/store/useAppStore";
+import { theme } from "./src/theme/tokens";
+import type { UnifiedTrack } from "./src/types/music";
+
+const Tab = createBottomTabNavigator();
+
+const KuroNavTheme = {
+  ...DarkTheme,
+  colors: {
+    ...DarkTheme.colors,
+    background: theme.colors.bg.base,
+    card: theme.colors.bg.elevated,
+    text: theme.colors.text.primary,
+    border: theme.colors.glass.borderSubtle,
+    primary: theme.colors.accent.default,
+  },
+};
+
+const MainShell: React.FC<{ onOpenConnect: () => void }> = ({ onOpenConnect }) => {
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [jamOpen, setJamOpen] = useState(false);
+
+  useTrackPlayerEvents([Event.PlaybackActiveTrackChanged], async (event) => {
+    if (event.track && "kuroTrack" in event.track) {
+      const kuroTrack = (event.track as { kuroTrack?: UnifiedTrack }).kuroTrack;
+      if (kuroTrack) {
+        await audioPlayer.syncActiveTrack(kuroTrack);
+      }
+    }
+  });
+
+  useEffect(() => {
+    TrackPlayer.getActiveTrack()
+      .then((t) => {
+        if (t && "kuroTrack" in t) {
+          const kuroTrack = (t as { kuroTrack?: UnifiedTrack }).kuroTrack;
+          if (kuroTrack) {
+            audioPlayer.syncActiveTrack(kuroTrack);
+          }
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  return (
+    <View style={{ flex: 1, backgroundColor: theme.colors.bg.base }}>
+      <Tab.Navigator
+        tabBar={(props) => <GlassTabBar {...props} />}
+        screenOptions={{
+          headerShown: false,
+          sceneStyle: { backgroundColor: theme.colors.bg.base },
+        }}
+      >
+        <Tab.Screen name="Home" options={{ tabBarLabel: "Home" }}>
+          {() => (
+            <HomeScreen
+              onOpenSettings={() => setSettingsOpen(true)}
+              onOpenJam={() => setJamOpen(true)}
+            />
+          )}
+        </Tab.Screen>
+        <Tab.Screen
+          name="YTMusic"
+          component={YTMusicScreen}
+          options={{ tabBarLabel: "YT Music" }}
+        />
+        <Tab.Screen
+          name="Search"
+          component={SearchScreen}
+          options={{ tabBarLabel: "Search" }}
+        />
+        <Tab.Screen name="Library" options={{ tabBarLabel: "Library" }}>
+          {() => (
+            <LibraryScreen
+              onOpenSettings={() => setSettingsOpen(true)}
+              onOpenJam={() => setJamOpen(true)}
+            />
+          )}
+        </Tab.Screen>
+      </Tab.Navigator>
+
+      <MiniPlayer />
+      <NowPlayingSheet />
+
+      <Modal
+        visible={settingsOpen}
+        animationType="slide"
+        onRequestClose={() => setSettingsOpen(false)}
+      >
+        <SettingsScreen
+          onOpenConnect={() => {
+            setSettingsOpen(false);
+            onOpenConnect();
+          }}
+          onOpenJam={() => {
+            setSettingsOpen(false);
+            setJamOpen(true);
+          }}
+          onClose={() => setSettingsOpen(false)}
+        />
+      </Modal>
+
+      <JamSessionModal visible={jamOpen} onClose={() => setJamOpen(false)} />
+    </View>
+  );
+};
+
+export default function App() {
+  const activeProfileId = useAppStore((s) => s.activeProfileId);
+  const offlineOnlyMode = useAppStore((s) => s.offlineOnlyMode);
+  const [showConnectModal, setShowConnectModal] = useState(false);
+
+  const needsOnboarding = !activeProfileId && !offlineOnlyMode;
+
+  return (
+    <GestureHandlerRootView style={{ flex: 1, backgroundColor: theme.colors.bg.base }}>
+      <SafeAreaProvider>
+        <StatusBar style="light" />
+        <NavigationContainer theme={KuroNavTheme}>
+          {needsOnboarding || showConnectModal ? (
+            <ConnectScreen onDone={() => setShowConnectModal(false)} />
+          ) : (
+            <MainShell onOpenConnect={() => setShowConnectModal(true)} />
+          )}
+        </NavigationContainer>
+      </SafeAreaProvider>
+    </GestureHandlerRootView>
+  );
+}

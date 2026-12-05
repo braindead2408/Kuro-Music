@@ -1,0 +1,560 @@
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Alert,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
+import { Image } from "expo-image";
+import { Download, Disc, ListPlus, Music2, Play, Radio, Settings, Sparkles } from "lucide-react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { kuroApi, mapPlaylistItemToUnified, resolveCoverUrl } from "../api/client";
+import { TrackRow } from "../components/TrackRow";
+import { audioPlayer } from "../services/audioPlayer";
+import { offlineManager } from "../services/offlineManager";
+import { getActiveProfile, useAppStore } from "../store/useAppStore";
+import { theme } from "../theme/tokens";
+import type { PlayHistoryDTO, PlaylistDTO, UnifiedTrack } from "../types/music";
+
+interface HomeScreenProps {
+  onOpenSettings?: () => void;
+  onOpenJam?: () => void;
+}
+
+export const HomeScreen: React.FC<HomeScreenProps> = ({
+  onOpenSettings,
+  onOpenJam,
+}) => {
+  const insets = useSafeAreaInsets();
+  const currentTrack = useAppStore((s) => s.currentTrack);
+  const offlineOnlyMode = useAppStore((s) => s.offlineOnlyMode);
+  const downloads = useAppStore((s) => s.downloads);
+  const jamRoom = useAppStore((s) => s.jamRoom);
+
+  const [recentTracks, setRecentTracks] = useState<UnifiedTrack[]>([]);
+  const [history, setHistory] = useState<PlayHistoryDTO[]>([]);
+  const [playlists, setPlaylists] = useState<PlaylistDTO[]>([]);
+  const [refreshing, setRefreshing] = useState(false);
+  const [newPlaylistName, setNewPlaylistName] = useState("");
+  const [creatingPlaylist, setCreatingPlaylist] = useState(false);
+
+  const profile = getActiveProfile();
+
+  const loadData = useCallback(async () => {
+    if (offlineOnlyMode || !profile) return;
+    try {
+      const [tracksRes, histRes, plRes] = await Promise.all([
+        kuroApi.getLibraryTracks({ sort: "recent", limit: 15 }),
+        kuroApi.getPlayHistory(12),
+        kuroApi.getPlaylists(),
+      ]);
+      setRecentTracks(tracksRes);
+      setHistory(histRes);
+      setPlaylists(plRes);
+    } catch {
+      // Offline / transient network errors keep cached/empty view clean
+    }
+  }, [offlineOnlyMode, profile]);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  const onRefresh = async () => {
+    setRefreshing(true);
+    await loadData();
+    setRefreshing(false);
+  };
+
+  const continueTracks = useMemo<UnifiedTrack[]>(() => {
+    const seen = new Set<string>();
+    const out: UnifiedTrack[] = [];
+    for (const h of history) {
+      const key =
+        h.source_type === "local" && h.track_id
+          ? `local:${h.track_id}`
+          : `ytm:${h.ytm_video_id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        key,
+        sourceType: h.source_type,
+        trackId: h.track_id ?? undefined,
+        ytmVideoId: h.ytm_video_id ?? undefined,
+        title: h.title,
+        artist: h.artist,
+        album: h.album ?? (h.source_type === "local" ? "Local Library" : "YouTube Music"),
+        duration: h.duration ?? 0,
+        coverUrl: resolveCoverUrl(h.cover_url, profile?.url),
+        coverThumbUrl: resolveCoverUrl(h.cover_url, profile?.url),
+        qualityLabel: h.source_type === "local" ? "SERVER" : "OPUS 160kbps",
+      });
+    }
+    return out;
+  }, [history, profile?.url]);
+
+  const downloadedTracks = useMemo(
+    () => Object.values(downloads).map((d) => d.track),
+    [downloads]
+  );
+
+  const smartMixes = useMemo(() => {
+    const hiRes = recentTracks.filter((t) =>
+      /flac|wav/i.test(t.qualityLabel)
+    );
+    const discovery = [...continueTracks, ...recentTracks].slice(0, 12);
+    return [
+      {
+        id: "mix-hires",
+        title: "Lossless Vault",
+        subtitle: `${hiRes.length} FLAC & WAV tracks`,
+        tracks: hiRes.length > 0 ? hiRes : recentTracks,
+        accent: "#8B5CF6",
+      },
+      {
+        id: "mix-daily",
+        title: "Kuro Daily Mix",
+        subtitle: "History + new server additions",
+        tracks: discovery,
+        accent: "#38BDF8",
+      },
+      {
+        id: "mix-offline",
+        title: "Airplane Ready",
+        subtitle: `${downloadedTracks.length} cached on device`,
+        tracks: downloadedTracks,
+        accent: "#22C55E",
+      },
+    ];
+  }, [recentTracks, continueTracks, downloadedTracks]);
+
+  const handleOpenPlaylist = async (pl: PlaylistDTO) => {
+    try {
+      const detail = await kuroApi.getPlaylistDetail(pl.id);
+      const tracks = detail.items.map((item) =>
+        mapPlaylistItemToUnified(item, profile?.url)
+      );
+      if (tracks.length === 0) {
+        Alert.alert(pl.name, "This unified playlist has no tracks yet.");
+        return;
+      }
+      Alert.alert(pl.name, `${tracks.length} tracks (Local + YouTube Music)`, [
+        { text: "Play All", onPress: () => audioPlayer.playQueue(tracks, 0) },
+        {
+          text: "Download All Offline",
+          onPress: async () => {
+            const count = await offlineManager.downloadPlaylist(tracks);
+            Alert.alert("Offline Ready", `Downloaded ${count}/${tracks.length} tracks.`);
+          },
+        },
+        { text: "Cancel", style: "cancel" },
+      ]);
+    } catch {
+      Alert.alert("Error", "Could not load playlist.");
+    }
+  };
+
+  const handleCreatePlaylist = async () => {
+    const name = newPlaylistName.trim();
+    if (!name) return;
+    try {
+      const created = await kuroApi.createPlaylist(name, "Unified Local + YT Music");
+      setPlaylists((prev) => [created, ...prev]);
+      setNewPlaylistName("");
+      setCreatingPlaylist(false);
+    } catch {
+      Alert.alert("Error", "Failed to create playlist.");
+    }
+  };
+
+  return (
+    <ScrollView
+      style={styles.root}
+      contentContainerStyle={{
+        paddingTop: insets.top + 16,
+        paddingBottom: 170,
+        paddingHorizontal: 18,
+      }}
+      refreshControl={
+        <RefreshControl
+          refreshing={refreshing}
+          onRefresh={onRefresh}
+          tintColor={theme.colors.text.primary}
+        />
+      }
+    >
+      <View style={styles.headerRow}>
+        <View>
+          <Text style={styles.greeting}>Kuro Music</Text>
+          <Text style={styles.subGreeting}>
+            {offlineOnlyMode
+              ? "Offline Airplane Mode"
+              : `${profile?.name ?? "Server"} • ${profile?.username ?? ""}`}
+          </Text>
+        </View>
+        <View style={{ flexDirection: "row", gap: 10 }}>
+          {onOpenJam && (
+            <Pressable
+              onPress={onOpenJam}
+              style={[
+                styles.headerIconBtn,
+                jamRoom && { borderColor: theme.colors.accent.success },
+              ]}
+            >
+              <Radio
+                size={18}
+                color={jamRoom ? theme.colors.accent.success : theme.colors.text.primary}
+              />
+            </Pressable>
+          )}
+          {onOpenSettings && (
+            <Pressable onPress={onOpenSettings} style={styles.headerIconBtn}>
+              <Settings size={18} color={theme.colors.text.primary} />
+            </Pressable>
+          )}
+        </View>
+      </View>
+
+      {/* Smart Mixes */}
+      <Text style={styles.sectionTitle}>Smart Mixes</Text>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.horizontalRow}
+      >
+        {smartMixes.map((mix) => (
+          <Pressable
+            key={mix.id}
+            onPress={() => {
+              if (mix.tracks.length > 0) {
+                audioPlayer.playQueue(mix.tracks, 0);
+              }
+            }}
+            style={styles.mixCard}
+          >
+            <View style={[styles.mixIcon, { backgroundColor: `${mix.accent}24` }]}>
+              <Sparkles size={20} color={mix.accent} />
+            </View>
+            <Text style={styles.mixTitle}>{mix.title}</Text>
+            <Text style={styles.mixSub}>{mix.subtitle}</Text>
+            <View style={styles.mixPlayBadge}>
+              <Play size={12} color={theme.colors.bg.base} fill={theme.colors.bg.base} />
+            </View>
+          </Pressable>
+        ))}
+      </ScrollView>
+
+      {/* Continue Listening */}
+      {continueTracks.length > 0 && (
+        <>
+          <Text style={styles.sectionTitle}>Continue Listening</Text>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.horizontalRow}
+          >
+            {continueTracks.map((track, idx) => (
+              <Pressable
+                key={`cont-${track.key}-${idx}`}
+                onPress={() => audioPlayer.playQueue(continueTracks, idx)}
+                style={styles.continueCard}
+              >
+                {track.coverThumbUrl || track.coverUrl ? (
+                  <Image
+                    source={{ uri: track.coverThumbUrl ?? track.coverUrl ?? undefined }}
+                    style={styles.continueCover}
+                    contentFit="cover"
+                  />
+                ) : (
+                  <View style={[styles.continueCover, styles.coverFallback]}>
+                    <Music2 size={24} color={theme.colors.text.muted} />
+                  </View>
+                )}
+                <Text numberOfLines={1} style={styles.continueTitle}>
+                  {track.title}
+                </Text>
+                <Text numberOfLines={1} style={styles.continueArtist}>
+                  {track.artist}
+                </Text>
+              </Pressable>
+            ))}
+          </ScrollView>
+        </>
+      )}
+
+      {/* Unified Playlists */}
+      <View style={styles.sectionHeader}>
+        <Text style={styles.sectionTitle}>Unified Playlists</Text>
+        <Pressable
+          onPress={() => setCreatingPlaylist((v) => !v)}
+          style={styles.inlineBtn}
+        >
+          <ListPlus size={16} color={theme.colors.accent.default} />
+          <Text style={styles.inlineBtnText}>New</Text>
+        </Pressable>
+      </View>
+
+      {creatingPlaylist && (
+        <View style={styles.createBox}>
+          <TextInput
+            value={newPlaylistName}
+            onChangeText={setNewPlaylistName}
+            placeholder="Playlist name..."
+            placeholderTextColor={theme.colors.text.muted}
+            style={styles.createInput}
+          />
+          <Pressable onPress={handleCreatePlaylist} style={styles.createSave}>
+            <Text style={styles.createSaveText}>Create</Text>
+          </Pressable>
+        </View>
+      )}
+
+      {playlists.length === 0 ? (
+        <View style={styles.emptyCard}>
+          <Disc size={22} color={theme.colors.text.muted} />
+          <Text style={styles.emptyText}>
+            Create unified playlists mixing local FLACs and YouTube Music tracks.
+          </Text>
+        </View>
+      ) : (
+        playlists.map((pl) => (
+          <Pressable
+            key={pl.id}
+            onPress={() => handleOpenPlaylist(pl)}
+            style={styles.playlistRow}
+          >
+            <View style={styles.playlistThumb}>
+              {pl.cover_urls[0] ? (
+                <Image
+                  source={{ uri: resolveCoverUrl(pl.cover_urls[0], profile?.url) ?? undefined }}
+                  style={styles.playlistThumbImg}
+                  contentFit="cover"
+                />
+              ) : (
+                <Music2 size={18} color={theme.colors.text.muted} />
+              )}
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.playlistName}>{pl.name}</Text>
+              <Text style={styles.playlistMeta}>{pl.item_count} tracks</Text>
+            </View>
+            <Download size={16} color={theme.colors.text.muted} />
+          </Pressable>
+        ))
+      )}
+
+      {/* Recently Added to Server */}
+      <Text style={[styles.sectionTitle, { marginTop: 22 }]}>
+        {offlineOnlyMode ? "Downloaded Library" : "Recently Added to Server"}
+      </Text>
+      {(offlineOnlyMode ? downloadedTracks : recentTracks).map((track, idx, arr) => (
+        <TrackRow
+          key={track.key}
+          track={track}
+          isActive={currentTrack?.key === track.key}
+          onPress={() => audioPlayer.playQueue(arr, idx)}
+          onDownloadPress={() => offlineManager.downloadTrack(track)}
+        />
+      ))}
+    </ScrollView>
+  );
+};
+
+const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+    backgroundColor: theme.colors.bg.base,
+  },
+  headerRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: 18,
+  },
+  greeting: {
+    color: theme.colors.text.primary,
+    ...theme.typography.h1,
+  },
+  subGreeting: {
+    color: theme.colors.text.secondary,
+    fontSize: 13,
+    marginTop: 2,
+  },
+  headerIconBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: theme.colors.bg.elevated,
+    borderWidth: 1,
+    borderColor: theme.colors.glass.borderSubtle,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  sectionHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginTop: 20,
+    marginBottom: 10,
+  },
+  sectionTitle: {
+    color: theme.colors.text.primary,
+    ...theme.typography.h2,
+    marginTop: 14,
+    marginBottom: 12,
+  },
+  horizontalRow: {
+    gap: 12,
+    paddingBottom: 6,
+  },
+  mixCard: {
+    width: 162,
+    padding: 14,
+    borderRadius: theme.radius.lg,
+    backgroundColor: theme.colors.bg.elevated,
+    borderWidth: 1,
+    borderColor: theme.colors.glass.borderSubtle,
+  },
+  mixIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    alignItems: "center",
+    justifyContent: "center",
+    marginBottom: 14,
+  },
+  mixTitle: {
+    color: theme.colors.text.primary,
+    fontSize: 15,
+    fontWeight: "700",
+  },
+  mixSub: {
+    color: theme.colors.text.secondary,
+    fontSize: 12,
+    marginTop: 3,
+  },
+  mixPlayBadge: {
+    position: "absolute",
+    right: 12,
+    top: 14,
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: theme.colors.text.primary,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  continueCard: {
+    width: 128,
+  },
+  continueCover: {
+    width: 128,
+    height: 128,
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.colors.bg.elevated,
+    marginBottom: 8,
+  },
+  coverFallback: {
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  continueTitle: {
+    color: theme.colors.text.primary,
+    fontSize: 13,
+    fontWeight: "600",
+  },
+  continueArtist: {
+    color: theme.colors.text.secondary,
+    fontSize: 11,
+    marginTop: 2,
+  },
+  inlineBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: theme.radius.pill,
+    backgroundColor: theme.colors.glass.surface,
+  },
+  inlineBtnText: {
+    color: theme.colors.accent.default,
+    fontSize: 12,
+    fontWeight: "700",
+  },
+  createBox: {
+    flexDirection: "row",
+    gap: 8,
+    marginBottom: 12,
+  },
+  createInput: {
+    flex: 1,
+    backgroundColor: theme.colors.bg.elevated,
+    borderRadius: theme.radius.md,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    color: theme.colors.text.primary,
+    borderWidth: 1,
+    borderColor: theme.colors.glass.border,
+  },
+  createSave: {
+    backgroundColor: theme.colors.text.primary,
+    paddingHorizontal: 16,
+    justifyContent: "center",
+    borderRadius: theme.radius.md,
+  },
+  createSaveText: {
+    color: theme.colors.bg.base,
+    fontWeight: "700",
+    fontSize: 13,
+  },
+  emptyCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    padding: 16,
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.colors.bg.elevated,
+  },
+  emptyText: {
+    flex: 1,
+    color: theme.colors.text.secondary,
+    fontSize: 13,
+  },
+  playlistRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    padding: 10,
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.colors.bg.elevated,
+    marginBottom: 8,
+  },
+  playlistThumb: {
+    width: 46,
+    height: 46,
+    borderRadius: theme.radius.sm,
+    backgroundColor: theme.colors.bg.subtle,
+    alignItems: "center",
+    justifyContent: "center",
+    overflow: "hidden",
+  },
+  playlistThumbImg: {
+    width: 46,
+    height: 46,
+  },
+  playlistName: {
+    color: theme.colors.text.primary,
+    fontSize: 15,
+    fontWeight: "600",
+  },
+  playlistMeta: {
+    color: theme.colors.text.secondary,
+    fontSize: 12,
+    marginTop: 2,
+  },
+});
