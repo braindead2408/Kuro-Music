@@ -124,3 +124,10 @@ Run TypeScript check:
 cd mobile
 npm run typecheck
 ```
+
+### Push Over-The-Air (OTA) JS/UI Updates
+After building an APK once with `eas build -p android --profile preview` (channel `preview`), push instant JS/UI updates directly to installed phones without rebuilding the APK:
+```bash
+cd mobile
+eas update --branch preview --message "Describe your update"
+```

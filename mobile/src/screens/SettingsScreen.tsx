@@ -11,6 +11,7 @@ import {
 } from "react-native";
 import {
   Activity,
+  CloudDownload,
   Disc3,
   HardDrive,
   Minus,
@@ -26,6 +27,11 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { kuroApi } from "../api/client";
 import { offlineManager } from "../services/offlineManager";
+import {
+  checkAndFetchOtaUpdate,
+  getOtaMetadata,
+  reloadWithUpdate,
+} from "../services/otaUpdates";
 import { getActiveProfile, useAppStore } from "../store/useAppStore";
 import { formatBytes, theme } from "../theme/tokens";
 import type { HealthStatusDTO, QualityPreset } from "../types/music";
@@ -73,6 +79,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [health, setHealth] = useState<HealthStatusDTO | null>(null);
   const [diagLoading, setDiagLoading] = useState(false);
   const [scanning, setScanning] = useState(false);
+  const [checkingOta, setCheckingOta] = useState(false);
+  const [otaStatusMsg, setOtaStatusMsg] = useState<string | null>(null);
+  const otaMeta = getOtaMetadata();
 
   const loadDiagnostics = useCallback(async () => {
     if (!profile || offlineOnlyMode) return;
@@ -387,10 +396,59 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         )}
       </View>
 
-      <YTMAuthWebViewModal
-        visible={ytmWebViewOpen}
-        onClose={() => setYtmWebViewOpen(false)}
-      />
+        <YTMAuthWebViewModal
+          visible={ytmWebViewOpen}
+          onClose={() => setYtmWebViewOpen(false)}
+        />
+
+      {/* App Updates (OTA) */}
+      <View style={styles.card}>
+        <View style={styles.cardHeader}>
+          <CloudDownload size={18} color={theme.colors.accent.secondary} />
+          <Text style={styles.cardTitle}>App Updates (OTA)</Text>
+        </View>
+        <View style={styles.diagGrid}>
+          <View style={styles.diagRow}>
+            <Text style={styles.diagKey}>Channel</Text>
+            <Text style={styles.diagVal}>{otaMeta.channel}</Text>
+          </View>
+          <View style={styles.diagRow}>
+            <Text style={styles.diagKey}>Runtime Version</Text>
+            <Text style={styles.diagVal}>{otaMeta.runtimeVersion}</Text>
+          </View>
+          <View style={styles.diagRow}>
+            <Text style={styles.diagKey}>Bundle</Text>
+            <Text style={styles.diagVal}>
+              {otaMeta.updateId ? otaMeta.updateId.slice(0, 12) : "Embedded"}
+            </Text>
+          </View>
+        </View>
+        {otaStatusMsg && (
+          <Text style={[styles.rowSecondary, { marginTop: 8 }]}>{otaStatusMsg}</Text>
+        )}
+        <Pressable
+          onPress={async () => {
+            setCheckingOta(true);
+            const res = await checkAndFetchOtaUpdate(false);
+            setOtaStatusMsg(res.message);
+            setCheckingOta(false);
+            if (res.status === "downloaded") {
+              Alert.alert("Update Ready", "Restart Kuro Music to apply the new OTA bundle?", [
+                { text: "Later", style: "cancel" },
+                { text: "Restart Now", onPress: () => reloadWithUpdate().catch(() => {}) },
+              ]);
+            }
+          }}
+          disabled={checkingOta}
+          style={styles.secondaryBtn}
+        >
+          {checkingOta ? (
+            <ActivityIndicator size="small" color={theme.colors.text.primary} />
+          ) : (
+            <Text style={styles.secondaryBtnText}>Check for OTA Update</Text>
+          )}
+        </Pressable>
+      </View>
     </ScrollView>
   );
 };

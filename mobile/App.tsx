@@ -17,6 +17,7 @@ import { SearchScreen } from "./src/screens/SearchScreen";
 import { SettingsScreen } from "./src/screens/SettingsScreen";
 import { YTMusicScreen } from "./src/screens/YTMusicScreen";
 import { audioPlayer } from "./src/services/audioPlayer";
+import { checkAndFetchOtaUpdate } from "./src/services/otaUpdates";
 import { useAppStore } from "./src/store/useAppStore";
 import { theme } from "./src/theme/tokens";
 import type { UnifiedTrack } from "./src/types/music";
@@ -128,6 +129,10 @@ export default function App() {
   const activeProfileId = useAppStore((s) => s.activeProfileId);
   const offlineOnlyMode = useAppStore((s) => s.offlineOnlyMode);
   const [showConnectModal, setShowConnectModal] = useState(false);
+
+  useEffect(() => {
+    checkAndFetchOtaUpdate(true).catch(() => {});
+  }, []);
 
   const needsOnboarding = !activeProfileId && !offlineOnlyMode;
 

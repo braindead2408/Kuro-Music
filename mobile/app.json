@@ -8,6 +8,15 @@
     "userInterfaceStyle": "dark",
     "backgroundColor": "#09090B",
     "newArchEnabled": false,
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "enabled": true,
+      "url": "https://u.expo.dev/e763b402-5647-40cd-adb3-401a9f93099e",
+      "checkAutomatically": "ON_LOAD",
+      "fallbackToCacheTimeout": 3000
+    },
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "app.kuromusic.mobile",

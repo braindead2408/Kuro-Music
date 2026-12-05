@@ -39,8 +39,8 @@ export function normalizeServerUrl(raw: string): string {
   if (!trimmed) return "";
   if (/^https?:\/\//i.test(trimmed)) return trimmed;
   // Default to http:// for local hostnames, IPs, .local, or explicit :port URLs
-  const hostPart = trimmed.split("/")[0];
-  const hostOnly = hostPart.split(":")[0].toLowerCase();
+  const hostPart = trimmed.split("/")[0] ?? "";
+  const hostOnly = (hostPart.split(":")[0] ?? "").toLowerCase();
   const isIp = /^\d{1,3}(\.\d{1,3}){3}$/.test(hostOnly);
   const isLocalOrPort =
     hostOnly === "localhost" ||
