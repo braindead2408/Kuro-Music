@@ -1,0 +1,1154 @@
+(() => {
+  const STORAGE_KEYS = {
+    access: "kuro_access_token",
+    refresh: "kuro_refresh_token",
+    user: "kuro_user",
+  };
+
+  const state = {
+    accessToken: localStorage.getItem(STORAGE_KEYS.access),
+    refreshToken: localStorage.getItem(STORAGE_KEYS.refresh),
+    user: JSON.parse(localStorage.getItem(STORAGE_KEYS.user) || "null"),
+    health: null,
+    overview: null,
+    authMode: "login",
+    activeTab: "overview",
+    libView: "tracks",
+    libFilter: { artist: null, album: null },
+    tracks: [],
+    favorites: new Set(),
+    queue: [],
+    queueIndex: -1,
+    quality: "original",
+    jamWs: null,
+    jamRoomCode: null,
+    createdJamRooms: [],
+    jobsTimer: null,
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  function escapeHtml(val) {
+    return String(val ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function formatBytes(bytes) {
+    if (!bytes || bytes <= 0) return "0 B";
+    const units = ["B", "KB", "MB", "GB", "TB"];
+    const idx = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
+    const val = bytes / Math.pow(1024, idx);
+    return `${val.toFixed(val >= 10 || idx === 0 ? 0 : 1)} ${units[idx]}`;
+  }
+
+  function formatDuration(seconds) {
+    if (!seconds || !Number.isFinite(seconds) || seconds < 0) return "0:00";
+    const total = Math.floor(seconds);
+    const m = Math.floor(total / 60);
+    const s = total % 60;
+    return `${m}:${String(s).padStart(2, "0")}`;
+  }
+
+  function formatDate(iso) {
+    if (!iso) return "—";
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
+  }
+
+  function toast(msg, type = "info") {
+    const el = document.createElement("div");
+    el.className = `toast ${type}`;
+    el.textContent = msg;
+    $("toast-container").appendChild(el);
+    setTimeout(() => el.remove(), 3600);
+  }
+
+  function saveSession(tokenPair) {
+    state.accessToken = tokenPair.access_token;
+    state.refreshToken = tokenPair.refresh_token;
+    state.user = tokenPair.user;
+    localStorage.setItem(STORAGE_KEYS.access, tokenPair.access_token);
+    localStorage.setItem(STORAGE_KEYS.refresh, tokenPair.refresh_token);
+    localStorage.setItem(STORAGE_KEYS.user, JSON.stringify(tokenPair.user));
+  }
+
+  function clearSession() {
+    state.accessToken = null;
+    state.refreshToken = null;
+    state.user = null;
+    localStorage.removeItem(STORAGE_KEYS.access);
+    localStorage.removeItem(STORAGE_KEYS.refresh);
+    localStorage.removeItem(STORAGE_KEYS.user);
+    if (state.jamWs) {
+      state.jamWs.close();
+      state.jamWs = null;
+    }
+    if (state.jobsTimer) {
+      clearInterval(state.jobsTimer);
+      state.jobsTimer = null;
+    }
+    closePlayer();
+  }
+
+  async function tryRefreshToken() {
+    if (!state.refreshToken) return false;
+    try {
+      const res = await fetch("/auth/refresh", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refresh_token: state.refreshToken }),
+      });
+      if (!res.ok) return false;
+      const data = await res.json();
+      saveSession(data);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function api(path, options = {}, retry = true) {
+    const headers = { ...(options.headers || {}) };
+    if (options.body && !headers["Content-Type"]) {
+      headers["Content-Type"] = "application/json";
+    }
+    if (state.accessToken) {
+      headers["Authorization"] = `Bearer ${state.accessToken}`;
+    }
+    const res = await fetch(path, { ...options, headers });
+    if (res.status === 401 && retry && state.refreshToken) {
+      const refreshed = await tryRefreshToken();
+      if (refreshed) return api(path, options, false);
+      clearSession();
+      renderAuthState();
+      throw new Error("Session expired. Please sign in again.");
+    }
+    if (!res.ok) {
+      let detail = `HTTP ${res.status}`;
+      try {
+        const body = await res.json();
+        detail = body.detail || detail;
+      } catch {
+        // ignore non-json error
+      }
+      throw new Error(detail);
+    }
+    if (res.status === 204) return null;
+    return res.json();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Pre-auth & Authentication
+  // ---------------------------------------------------------------------------
+  async function loadHealth() {
+    try {
+      const res = await fetch("/api/health");
+      if (!res.ok) throw new Error("Health check failed");
+      const h = await res.json();
+      state.health = h;
+
+      $("preauth-dot").className = "dot dot-success";
+      $("preauth-status").textContent = `Server Online · v${h.version}`;
+      $("preauth-meta").textContent = `${h.library_track_count} tracks · ffmpeg:${h.ffmpeg_available ? "ok" : "no"} · yt-dlp:${h.yt_dlp_available ? "ok" : "no"}`;
+      $("sidebar-version").textContent = `v${h.version}`;
+
+      if (h.setup_required) {
+        setAuthMode("register", true);
+        $("setup-banner").classList.remove("hidden");
+        $("auth-tabs").classList.add("hidden");
+      } else {
+        $("setup-banner").classList.add("hidden");
+        $("auth-tabs").classList.remove("hidden");
+      }
+      return h;
+    } catch {
+      $("preauth-dot").className = "dot dot-danger";
+      $("preauth-status").textContent = "Server Unreachable";
+      return null;
+    }
+  }
+
+  function setAuthMode(mode, isFirstRun = false) {
+    state.authMode = mode;
+    document.querySelectorAll("[data-auth-mode]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.authMode === mode);
+    });
+    const isReg = mode === "register";
+    const needInvite = isReg && !isFirstRun && state.health && !state.health.registration_open;
+    $("invite-field").classList.toggle("hidden", !needInvite);
+    $("auth-invite").required = Boolean(needInvite);
+    $("invite-hint").textContent = needInvite ? "(required)" : "";
+    $("auth-password").autocomplete = isReg ? "new-password" : "current-password";
+    $("auth-submit").textContent = isFirstRun
+      ? "Create Admin Account"
+      : isReg
+        ? "Create Account"
+        : "Sign In";
+    $("auth-error").classList.add("hidden");
+  }
+
+  async function renderAuthState() {
+    const h = await loadHealth();
+    if (!state.accessToken) {
+      $("auth-screen").classList.remove("hidden");
+      $("app-shell").classList.add("hidden");
+      return;
+    }
+    try {
+      const me = await api("/auth/me");
+      state.user = me;
+      localStorage.setItem(STORAGE_KEYS.user, JSON.stringify(me));
+    } catch {
+      clearSession();
+      $("auth-screen").classList.remove("hidden");
+      $("app-shell").classList.add("hidden");
+      return;
+    }
+
+    $("auth-screen").classList.add("hidden");
+    $("app-shell").classList.remove("hidden");
+
+    const isAdmin = state.user.role === "admin";
+    document.querySelectorAll(".admin-only").forEach((el) => {
+      el.classList.toggle("hidden", !isAdmin);
+    });
+    $("user-name").textContent = state.user.username;
+    $("user-role").textContent = state.user.role;
+    $("user-avatar").textContent = (state.user.username || "K")[0];
+
+    if (h) {
+      $("topbar-health-badge").innerHTML = `<span class="dot dot-success"></span> Online · v${escapeHtml(h.version)}`;
+    }
+    await refreshActiveTab();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Navigation & Tab Refresh
+  // ---------------------------------------------------------------------------
+  const TAB_META = {
+    overview: ["Overview", "Server diagnostics, library status & active services"],
+    library: ["Library", "Browse local hi-res tracks, albums, artists & stream audio"],
+    ytm: ["YouTube Music", "Search, stream, save tracks & manage YTM account auth"],
+    playlists: ["Playlists & Activity", "Unified playlists, favorites & listening history"],
+    jam: ["Jam Rooms", "Real-time listen-together WebSocket rooms"],
+    admin: ["Users & Invites", "Manage user accounts and generate registration invites"],
+  };
+
+  function switchTab(tab) {
+    if (tab === "admin" && state.user?.role !== "admin") tab = "overview";
+    state.activeTab = tab;
+    document.querySelectorAll(".nav-item").forEach((b) => {
+      b.classList.toggle("active", b.dataset.tab === tab);
+    });
+    document.querySelectorAll(".tab-panel").forEach((p) => {
+      p.classList.toggle("active", p.id === `tab-${tab}`);
+    });
+    const [title, sub] = TAB_META[tab] || ["Console", ""];
+    $("page-title").textContent = title;
+    $("page-subtitle").textContent = sub;
+    refreshActiveTab();
+  }
+
+  async function refreshActiveTab() {
+    try {
+      if (state.activeTab === "overview") await loadOverview();
+      else if (state.activeTab === "library") await loadLibrary();
+      else if (state.activeTab === "ytm") await loadYTM();
+      else if (state.activeTab === "playlists") await loadPlaylistsAndActivity();
+      else if (state.activeTab === "jam") renderCreatedJamRooms();
+      else if (state.activeTab === "admin") await loadAdminTab();
+    } catch (err) {
+      toast(err.message || "Failed to load data", "error");
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Overview Tab
+  // ---------------------------------------------------------------------------
+  async function loadOverview() {
+    const h = await loadHealth();
+    let ov = null;
+    if (state.user?.role === "admin") {
+      try {
+        ov = await api("/api/admin/overview");
+        state.overview = ov;
+      } catch {
+        ov = null;
+      }
+    }
+
+    if (h) {
+      const usedPct = h.disk_total_bytes
+        ? Math.min(100, Math.round((h.disk_used_bytes / h.disk_total_bytes) * 100))
+        : 0;
+      $("disk-percent-badge").textContent = `${usedPct}%`;
+      $("disk-progress-fill").style.width = `${usedPct}%`;
+      $("disk-used-label").textContent = `${formatBytes(h.disk_used_bytes)} used of ${formatBytes(h.disk_total_bytes)}`;
+      $("disk-free-label").textContent = `${formatBytes(h.disk_free_bytes)} free`;
+
+      $("capabilities-list").innerHTML = `
+        <div class="kv-row"><span class="kv-key">ffmpeg Transcoder</span><span class="kv-val">${h.ffmpeg_available ? '<span class="badge badge-success">Available</span>' : '<span class="badge badge-danger">Missing</span>'}</span></div>
+        <div class="kv-row"><span class="kv-key">yt-dlp Engine</span><span class="kv-val">${h.yt_dlp_available ? `<span class="badge badge-success">${escapeHtml(h.yt_dlp_version || "Available")}</span>` : '<span class="badge badge-danger">Missing</span>'}</span></div>
+        <div class="kv-row"><span class="kv-key">Open Registration</span><span class="kv-val">${h.registration_open ? "Enabled" : "Invite Only"}</span></div>
+      `;
+
+      const stats = [
+        { label: "Indexed Tracks", value: h.library_track_count, sub: ov ? `${ov.stats.tracks_local} local · ${ov.stats.tracks_ytm_saved} YTM saved` : "Local & saved library" },
+        { label: "Free Storage", value: formatBytes(h.disk_free_bytes), sub: `${formatBytes(h.disk_total_bytes)} total` },
+        { label: "Server Version", value: `v${h.version}`, sub: "FastAPI + SQLite WAL" },
+      ];
+      if (ov) {
+        stats.push(
+          { label: "Users", value: ov.users.length, sub: `${ov.stats.invites_unused} unused invites` },
+          { label: "Playlists", value: ov.stats.playlists_total, sub: `${ov.stats.favorites_total} favorites · ${ov.stats.history_total} plays` },
+          { label: "Active Jam Rooms", value: ov.stats.active_jam_rooms, sub: "WebSocket sync" }
+        );
+      }
+      $("overview-stats").innerHTML = stats
+        .map(
+          (s) => `
+          <div class="glass-card stat-card">
+            <div class="stat-label">${escapeHtml(s.label)}</div>
+            <div class="stat-value">${escapeHtml(s.value)}</div>
+            <div class="stat-sub">${escapeHtml(s.sub)}</div>
+          </div>`
+        )
+        .join("");
+    }
+
+    if (ov) {
+      const c = ov.config;
+      $("config-list").innerHTML = [
+        ["Listen Port", c.port],
+        ["Max Transcode Bitrate", `${c.max_transcode_bitrate} kbps`],
+        ["Access / Refresh TTL", `${c.access_token_expire_minutes}m / ${c.refresh_token_expire_days}d`],
+        ["YTM URL Cache", `${c.ytm_cache_max_size} entries · ${c.ytm_cache_ttl_seconds}s`],
+        ["Music Dir", c.music_dir],
+        ["Config Dir", c.config_dir],
+        ["Downloads Dir", c.downloads_dir],
+      ]
+        .map(([k, v]) => `<div class="kv-row"><span class="kv-key">${escapeHtml(k)}</span><span class="kv-val">${escapeHtml(v)}</span></div>`)
+        .join("");
+
+      $("overview-jam-list").innerHTML = ov.jam_rooms.length
+        ? ov.jam_rooms
+            .map(
+              (r) => `
+            <div class="item-row">
+              <div class="item-left">
+                <div>
+                  <div class="item-title">${escapeHtml(r.name)} <span class="badge badge-accent">${escapeHtml(r.room_code)}</span></div>
+                  <div class="item-sub">Host: ${escapeHtml(r.host_username)} · ${r.participant_count} listeners</div>
+                </div>
+              </div>
+              <button class="btn btn-ghost btn-xs" onclick="window.__kuroJoinJam('${escapeHtml(r.room_code)}')">Monitor</button>
+            </div>`
+            )
+            .join("")
+        : `<div class="empty-state">No active Jam rooms.</div>`;
+
+      $("overview-jobs-list").innerHTML = ov.recent_jobs.length
+        ? ov.recent_jobs.slice(0, 6).map(renderJobRow).join("")
+        : `<div class="empty-state">No recent download jobs.</div>`;
+    } else {
+      const jobs = await api("/api/ytm/jobs");
+      $("overview-jobs-list").innerHTML = jobs.length
+        ? jobs.slice(0, 6).map(renderJobRow).join("")
+        : `<div class="empty-state">No download jobs yet.</div>`;
+      $("overview-jam-list").innerHTML = `<div class="empty-state">Create or join a Jam room in the Jam Rooms tab.</div>`;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Library & Audio Player
+  // ---------------------------------------------------------------------------
+  async function loadLibrary() {
+    const q = $("lib-search").value.trim();
+    const sort = $("lib-sort").value;
+
+    try {
+      const favs = await api("/api/me/favorites");
+      state.favorites = new Set(favs.map((f) => f.item_key));
+    } catch {
+      // ignore
+    }
+
+    const filterChip = $("lib-filter-chip");
+    if (state.libFilter.artist || state.libFilter.album) {
+      filterChip.classList.remove("hidden");
+      $("lib-filter-label").textContent = state.libFilter.album
+        ? `Album: ${state.libFilter.album}`
+        : `Artist: ${state.libFilter.artist}`;
+    } else {
+      filterChip.classList.add("hidden");
+    }
+
+    const container = $("library-content");
+
+    if (state.libView === "tracks") {
+      const params = new URLSearchParams({ sort, limit: "100" });
+      if (q) params.set("q", q);
+      if (state.libFilter.artist) params.set("artist", state.libFilter.artist);
+      if (state.libFilter.album) params.set("album", state.libFilter.album);
+
+      const tracks = await api(`/api/library/tracks?${params.toString()}`);
+      state.tracks = tracks;
+
+      if (!tracks.length) {
+        container.innerHTML = `<div class="empty-state">No tracks indexed yet. Place audio files in your music folder and run <strong>Scan Library</strong>, or save tracks from YouTube Music.</div>`;
+        return;
+      }
+
+      container.innerHTML = `<div class="list-stack">${tracks
+        .map((t, idx) => {
+          const isFav = state.favorites.has(`local:${t.id}`);
+          const cover = t.cover_thumb_url
+            ? `<img class="thumb" src="${escapeHtml(t.cover_thumb_url)}" alt="" />`
+            : `<div class="thumb">♫</div>`;
+          return `
+            <div class="item-row">
+              <div class="item-left">
+                ${cover}
+                <div style="min-width:0">
+                  <div class="item-title">${escapeHtml(t.title)}</div>
+                  <div class="item-sub">${escapeHtml(t.artist)} · ${escapeHtml(t.album)}</div>
+                </div>
+              </div>
+              <div class="item-actions">
+                <span class="badge">${escapeHtml(t.quality_label)}</span>
+                <span class="muted small">${formatDuration(t.duration)}</span>
+                <button class="btn btn-primary btn-xs" data-play-idx="${idx}">Play</button>
+                <button class="btn btn-ghost btn-xs" data-fav-idx="${idx}">${isFav ? "♥" : "♡"}</button>
+                <button class="btn btn-ghost btn-xs" data-lyrics-id="${escapeHtml(t.id)}">Lyrics</button>
+              </div>
+            </div>`;
+        })
+        .join("")}</div>`;
+
+      container.querySelectorAll("[data-play-idx]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const idx = Number(btn.dataset.playIdx);
+          playLocalQueue(state.tracks, idx);
+        });
+      });
+      container.querySelectorAll("[data-fav-idx]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const t = state.tracks[Number(btn.dataset.favIdx)];
+          const res = await api("/api/me/favorites/toggle", {
+            method: "POST",
+            body: JSON.stringify({
+              source_type: "local",
+              track_id: t.id,
+              title: t.title,
+              artist: t.artist,
+              album: t.album,
+              duration: t.duration,
+              cover_url: t.cover_thumb_url,
+            }),
+          });
+          btn.textContent = res.favorited ? "♥" : "♡";
+          toast(res.favorited ? "Added to favorites" : "Removed from favorites", "success");
+        });
+      });
+      container.querySelectorAll("[data-lyrics-id]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const data = await api(`/api/library/tracks/${btn.dataset.lyricsId}/lyrics`);
+          openModal("Synced Lyrics (.lrc)", data.synced_lrc || "No embedded or .lrc lyrics found for this track.");
+        });
+      });
+    } else if (state.libView === "albums") {
+      const albums = await api("/api/library/albums?limit=100");
+      if (!albums.length) {
+        container.innerHTML = `<div class="empty-state">No albums indexed yet.</div>`;
+        return;
+      }
+      container.innerHTML = `<div class="media-grid">${albums
+        .map(
+          (a) => `
+          <div class="media-card" data-album="${escapeHtml(a.album)}">
+            ${a.cover_thumb_url ? `<img class="media-art" src="${escapeHtml(a.cover_thumb_url)}" alt="" />` : `<div class="media-art">♫</div>`}
+            <div class="item-title">${escapeHtml(a.album)}</div>
+            <div class="item-sub">${escapeHtml(a.artist)} · ${a.track_count} tracks</div>
+          </div>`
+        )
+        .join("")}</div>`;
+      container.querySelectorAll("[data-album]").forEach((card) => {
+        card.addEventListener("click", () => {
+          state.libFilter = { artist: null, album: card.dataset.album };
+          setLibView("tracks");
+        });
+      });
+    } else if (state.libView === "artists") {
+      const artists = await api("/api/library/artists?limit=100");
+      if (!artists.length) {
+        container.innerHTML = `<div class="empty-state">No artists indexed yet.</div>`;
+        return;
+      }
+      container.innerHTML = `<div class="media-grid">${artists
+        .map(
+          (a) => `
+          <div class="media-card" data-artist="${escapeHtml(a.artist)}">
+            ${a.cover_thumb_url ? `<img class="media-art" src="${escapeHtml(a.cover_thumb_url)}" alt="" />` : `<div class="media-art">♪</div>`}
+            <div class="item-title">${escapeHtml(a.artist)}</div>
+            <div class="item-sub">${a.album_count} albums · ${a.track_count} tracks</div>
+          </div>`
+        )
+        .join("")}</div>`;
+      container.querySelectorAll("[data-artist]").forEach((card) => {
+        card.addEventListener("click", () => {
+          state.libFilter = { artist: card.dataset.artist, album: null };
+          setLibView("tracks");
+        });
+      });
+    }
+  }
+
+  function setLibView(view) {
+    state.libView = view;
+    document.querySelectorAll("[data-lib-view]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.libView === view);
+    });
+    loadLibrary();
+  }
+
+  // Audio Player Controls
+  const audioEl = $("audio-el");
+
+  function playLocalQueue(tracks, idx) {
+    state.queue = tracks.map((t) => ({
+      source: "local",
+      id: t.id,
+      title: t.title,
+      artist: t.artist,
+      cover: t.cover_thumb_url || "",
+      qualityLabel: t.quality_label,
+      duration: t.duration,
+    }));
+    playQueueIndex(idx);
+  }
+
+  function playYtmTrack(t) {
+    state.queue = [
+      {
+        source: "ytm",
+        videoId: t.video_id,
+        title: t.title,
+        artist: t.artist,
+        cover: t.cover_url || "",
+        qualityLabel: "YTM STREAM",
+        duration: t.duration || 0,
+      },
+    ];
+    playQueueIndex(0);
+  }
+
+  function buildStreamUrl(item) {
+    const token = encodeURIComponent(state.accessToken || "");
+    if (item.source === "local") {
+      return `/api/stream/local/${encodeURIComponent(item.id)}?quality=${encodeURIComponent(state.quality)}&token=${token}`;
+    }
+    return `/api/ytm/stream/${encodeURIComponent(item.videoId)}?token=${token}`;
+  }
+
+  function playQueueIndex(idx) {
+    if (idx < 0 || idx >= state.queue.length) return;
+    state.queueIndex = idx;
+    const item = state.queue[idx];
+    $("player-bar").classList.remove("hidden");
+    $("player-title").textContent = item.title;
+    $("player-artist").textContent = item.artist;
+    $("player-quality-badge").textContent = item.source === "local" ? `${state.quality.toUpperCase()} · ${item.qualityLabel}` : "YTM";
+    $("player-cover").src = item.cover || "";
+    $("player-cover").style.visibility = item.cover ? "visible" : "hidden";
+
+    audioEl.src = buildStreamUrl(item);
+    audioEl.volume = Number($("player-volume").value);
+    audioEl.play().catch((e) => toast(`Playback error: ${e.message}`, "error"));
+
+    // Record history
+    api("/api/me/history", {
+      method: "POST",
+      body: JSON.stringify({
+        source_type: item.source,
+        track_id: item.source === "local" ? item.id : null,
+        ytm_video_id: item.source === "ytm" ? item.videoId : null,
+        title: item.title,
+        artist: item.artist,
+        duration: item.duration || null,
+        cover_url: item.cover || null,
+      }),
+    }).catch(() => {});
+  }
+
+  function closePlayer() {
+    audioEl.pause();
+    audioEl.removeAttribute("src");
+    audioEl.load();
+    state.queue = [];
+    state.queueIndex = -1;
+    $("player-seek-bar").value = "0";
+    $("player-elapsed").textContent = "0:00";
+    $("player-duration").textContent = "0:00";
+    $("player-title").textContent = "Nothing playing";
+    $("player-artist").textContent = "Select a track";
+    $("player-bar").classList.add("hidden");
+  }
+
+  function updatePlayIcon() {
+    $("play-icon").innerHTML = audioEl.paused
+      ? '<polygon points="6 4 20 12 6 20 6 4"/>'
+      : '<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>';
+  }
+
+  audioEl.addEventListener("play", updatePlayIcon);
+  audioEl.addEventListener("pause", updatePlayIcon);
+  audioEl.addEventListener("ended", () => {
+    if (state.queueIndex + 1 < state.queue.length) playQueueIndex(state.queueIndex + 1);
+  });
+  audioEl.addEventListener("timeupdate", () => {
+    const dur = audioEl.duration || state.queue[state.queueIndex]?.duration || 0;
+    $("player-elapsed").textContent = formatDuration(audioEl.currentTime);
+    $("player-duration").textContent = formatDuration(dur);
+    if (dur > 0) {
+      $("player-seek-bar").value = String((audioEl.currentTime / dur) * 100);
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // YouTube Music Tab
+  // ---------------------------------------------------------------------------
+  function renderJobRow(j) {
+    const badgeCls =
+      j.status === "completed"
+        ? "badge-success"
+        : j.status === "failed"
+          ? "badge-danger"
+          : "badge-warning";
+    return `
+      <div class="item-row">
+        <div class="item-left">
+          <div style="min-width:0">
+            <div class="item-title">${escapeHtml(j.title || j.video_id)}</div>
+            <div class="item-sub">${escapeHtml(j.artist || "YouTube Music")} ${j.error ? `· ${escapeHtml(j.error)}` : ""}</div>
+          </div>
+        </div>
+        <span class="badge ${badgeCls}">${escapeHtml(j.status)}</span>
+      </div>`;
+  }
+
+  async function loadYTM() {
+    await Promise.all([loadJobs(), loadYTMAuthStatus()]);
+  }
+
+  async function loadJobs() {
+    const jobs = await api("/api/ytm/jobs");
+    $("ytm-jobs-list").innerHTML = jobs.length
+      ? jobs.map(renderJobRow).join("")
+      : `<div class="empty-state">No download jobs queued.</div>`;
+
+    const hasActive = jobs.some((j) => ["queued", "downloading", "processing"].includes(j.status));
+    if (hasActive && !state.jobsTimer) {
+      state.jobsTimer = setInterval(() => {
+        if (state.activeTab === "ytm") loadJobs().catch(() => {});
+      }, 3000);
+    } else if (!hasActive && state.jobsTimer) {
+      clearInterval(state.jobsTimer);
+      state.jobsTimer = null;
+    }
+  }
+
+  async function loadYTMAuthStatus() {
+    const st = await api("/api/user/ytm-auth");
+    const badge = $("ytm-auth-badge");
+    if (st.connected) {
+      badge.textContent = st.account_label ? `Connected (${st.account_label})` : "Connected";
+      badge.className = "badge badge-success";
+      $("ytm-disconnect-btn").classList.remove("hidden");
+      $("ytm-mirrors-wrap").classList.remove("hidden");
+      const mirrors = await api("/api/ytm/mirrors");
+      $("ytm-mirrors-list").innerHTML = mirrors.length
+        ? mirrors
+            .map(
+              (m) => `
+              <div class="item-row">
+                <div>
+                  <div class="item-title">${escapeHtml(m.title)}</div>
+                  <div class="item-sub">ID: ${escapeHtml(m.ytm_playlist_id)} · Auto-mirror: ${m.auto_mirror ? "On" : "Off"}</div>
+                </div>
+              </div>`
+            )
+            .join("")
+        : `<div class="muted small">No mirrored playlists configured.</div>`;
+    } else {
+      badge.textContent = "Disconnected";
+      badge.className = "badge";
+      $("ytm-disconnect-btn").classList.add("hidden");
+      $("ytm-mirrors-wrap").classList.add("hidden");
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Playlists & Activity
+  // ---------------------------------------------------------------------------
+  async function loadPlaylistsAndActivity() {
+    const [playlists, favs, history] = await Promise.all([
+      api("/api/me/playlists"),
+      api("/api/me/favorites"),
+      api("/api/me/history?limit=25"),
+    ]);
+
+    $("playlists-list").innerHTML = playlists.length
+      ? playlists
+          .map(
+            (p) => `
+            <div class="item-row">
+              <div class="item-left">
+                <div style="min-width:0">
+                  <div class="item-title">${escapeHtml(p.name)}</div>
+                  <div class="item-sub">${p.item_count} tracks · ${p.is_public ? "Public" : "Private"}</div>
+                </div>
+              </div>
+              <div class="item-actions">
+                <button class="btn btn-ghost btn-xs" data-open-pl="${escapeHtml(p.id)}">Open</button>
+                <button class="btn btn-danger btn-xs" data-del-pl="${escapeHtml(p.id)}">Delete</button>
+              </div>
+            </div>`
+          )
+          .join("")
+      : `<div class="empty-state">No playlists yet. Create one above!</div>`;
+
+    $("playlists-list").querySelectorAll("[data-open-pl]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const detail = await api(`/api/me/playlists/${btn.dataset.openPl}`);
+        const el = $("playlist-detail");
+        el.classList.remove("hidden");
+        el.innerHTML = `
+          <div class="sub-heading">${escapeHtml(detail.name)} (${detail.items.length} items)</div>
+          <div class="list-stack">
+            ${
+              detail.items.length
+                ? detail.items
+                    .map(
+                      (i) => `
+                      <div class="item-row">
+                        <div class="item-left">
+                          <div style="min-width:0">
+                            <div class="item-title">${escapeHtml(i.title)}</div>
+                            <div class="item-sub">${escapeHtml(i.artist)} · <span class="badge">${escapeHtml(i.source_type)}</span></div>
+                          </div>
+                        </div>
+                      </div>`
+                    )
+                    .join("")
+                : `<div class="muted small">Playlist is empty.</div>`
+            }
+          </div>`;
+      });
+    });
+
+    $("playlists-list").querySelectorAll("[data-del-pl]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        await api(`/api/me/playlists/${btn.dataset.delPl}`, { method: "DELETE" });
+        $("playlist-detail").classList.add("hidden");
+        toast("Playlist deleted", "success");
+        loadPlaylistsAndActivity();
+      });
+    });
+
+    $("favorites-count").textContent = String(favs.length);
+    $("favorites-list").innerHTML = favs.length
+      ? favs
+          .map(
+            (f) => `
+            <div class="item-row">
+              <div class="item-left">
+                <div style="min-width:0">
+                  <div class="item-title">${escapeHtml(f.title)}</div>
+                  <div class="item-sub">${escapeHtml(f.artist)} · ${escapeHtml(f.source_type)}</div>
+                </div>
+              </div>
+            </div>`
+          )
+          .join("")
+      : `<div class="empty-state">No favorites yet.</div>`;
+
+    $("history-count").textContent = String(history.length);
+    $("history-list").innerHTML = history.length
+      ? history
+          .map(
+            (h) => `
+            <div class="item-row">
+              <div class="item-left">
+                <div style="min-width:0">
+                  <div class="item-title">${escapeHtml(h.title)}</div>
+                  <div class="item-sub">${escapeHtml(h.artist)} · ${escapeHtml(formatDate(h.played_at))}</div>
+                </div>
+              </div>
+            </div>`
+          )
+          .join("")
+      : `<div class="empty-state">No play history recorded yet.</div>`;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Jam Rooms
+  // ---------------------------------------------------------------------------
+  function renderCreatedJamRooms() {
+    $("jam-created-list").innerHTML = state.createdJamRooms.length
+      ? state.createdJamRooms
+          .map(
+            (r) => `
+            <div class="item-row">
+              <div>
+                <div class="item-title">${escapeHtml(r.name)} <span class="badge badge-accent">${escapeHtml(r.room_code)}</span></div>
+                <div class="item-sub">Host: ${escapeHtml(r.host_username)}</div>
+              </div>
+              <button class="btn btn-secondary btn-xs" onclick="window.__kuroJoinJam('${escapeHtml(r.room_code)}')">Connect</button>
+            </div>`
+          )
+          .join("")
+      : `<div class="empty-state">Create a room or enter an existing room code to connect via WebSocket.</div>`;
+  }
+
+  function connectJamWs(code) {
+    const cleanCode = code.trim().toUpperCase();
+    if (!cleanCode) return;
+    if (state.jamWs) state.jamWs.close();
+
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(`${proto}//${location.host}/ws/jam/${encodeURIComponent(cleanCode)}?token=${encodeURIComponent(state.accessToken || "")}`);
+    state.jamWs = ws;
+    state.jamRoomCode = cleanCode;
+
+    $("jam-ws-badge").textContent = `Connecting (${cleanCode})...`;
+    $("jam-ws-badge").className = "badge badge-warning";
+
+    ws.onmessage = (evt) => {
+      try {
+        const msg = JSON.parse(evt.data);
+        $("jam-ws-badge").textContent = `Live · ${msg.room_code}`;
+        $("jam-ws-badge").className = "badge badge-success";
+        $("jam-live-panel").innerHTML = `
+          <div class="kv-list">
+            <div class="kv-row"><span class="kv-key">Room</span><span class="kv-val">${escapeHtml(msg.name)} (${escapeHtml(msg.room_code)})</span></div>
+            <div class="kv-row"><span class="kv-key">Host</span><span class="kv-val">${escapeHtml(msg.host_username)}</span></div>
+            <div class="kv-row"><span class="kv-key">Participants</span><span class="kv-val">${msg.participant_count}</span></div>
+            <div class="kv-row"><span class="kv-key">Playback</span><span class="kv-val">${msg.is_playing ? "Playing" : "Paused"} @ ${formatDuration(msg.position_sec)}</span></div>
+            <div class="kv-row"><span class="kv-key">Current Track</span><span class="kv-val">${escapeHtml(msg.current_track?.title || "None")}</span></div>
+          </div>`;
+      } catch {
+        // ignore
+      }
+    };
+
+    ws.onclose = (evt) => {
+      $("jam-ws-badge").textContent = evt.code === 4404 ? "Room Not Found" : "Disconnected";
+      $("jam-ws-badge").className = "badge badge-danger";
+    };
+  }
+
+  window.__kuroJoinJam = (code) => {
+    switchTab("jam");
+    $("jam-code-input").value = code;
+    connectJamWs(code);
+  };
+
+  // ---------------------------------------------------------------------------
+  // Admin Tab
+  // ---------------------------------------------------------------------------
+  async function loadAdminTab() {
+    const [invites, overview] = await Promise.all([
+      api("/auth/invites"),
+      api("/api/admin/overview"),
+    ]);
+
+    $("invites-list").innerHTML = invites.length
+      ? invites
+          .map((inv) => {
+            const used = Boolean(inv.used_by);
+            const expired = inv.expires_at && new Date(inv.expires_at) < new Date();
+            const badge = used
+              ? '<span class="badge">Used</span>'
+              : expired
+                ? '<span class="badge badge-danger">Expired</span>'
+                : '<span class="badge badge-success">Available</span>';
+            return `
+              <div class="item-row">
+                <div>
+                  <div class="item-title"><code>${escapeHtml(inv.code)}</code></div>
+                  <div class="item-sub">Expires: ${escapeHtml(formatDate(inv.expires_at))}</div>
+                </div>
+                <div class="item-actions">
+                  ${badge}
+                  <button class="btn btn-ghost btn-xs" data-copy="${escapeHtml(inv.code)}">Copy</button>
+                </div>
+              </div>`;
+          })
+          .join("")
+      : `<div class="empty-state">No invite codes generated yet.</div>`;
+
+    $("invites-list").querySelectorAll("[data-copy]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        navigator.clipboard?.writeText(btn.dataset.copy);
+        toast(`Copied ${btn.dataset.copy}`, "success");
+      });
+    });
+
+    $("users-count").textContent = String(overview.users.length);
+    $("users-list").innerHTML = overview.users
+      .map(
+        (u) => `
+        <div class="item-row">
+          <div>
+            <div class="item-title">${escapeHtml(u.username)}</div>
+            <div class="item-sub">Joined ${escapeHtml(formatDate(u.created_at))}</div>
+          </div>
+          <span class="badge ${u.role === "admin" ? "badge-accent" : ""}">${escapeHtml(u.role)}</span>
+        </div>`
+      )
+      .join("");
+  }
+
+  function openModal(title, text) {
+    $("modal-title").textContent = title;
+    $("modal-body").textContent = text;
+    $("modal-overlay").classList.remove("hidden");
+  }
+
+  // ---------------------------------------------------------------------------
+  // Event Wiring
+  // ---------------------------------------------------------------------------
+  document.querySelectorAll("[data-auth-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => setAuthMode(btn.dataset.authMode, state.health?.setup_required));
+  });
+
+  $("auth-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    $("auth-error").classList.add("hidden");
+    const username = $("auth-username").value.trim();
+    const password = $("auth-password").value;
+    const inviteCode = $("auth-invite").value.trim();
+
+    try {
+      const endpoint = state.authMode === "register" ? "/auth/register" : "/auth/login";
+      const payload =
+        state.authMode === "register"
+          ? { username, password, ...(inviteCode ? { invite_code: inviteCode } : {}) }
+          : { username, password };
+
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.detail || "Authentication failed");
+      saveSession(body);
+      toast(`Welcome, ${body.user.username}!`, "success");
+      await renderAuthState();
+    } catch (err) {
+      $("auth-error").textContent = err.message;
+      $("auth-error").classList.remove("hidden");
+    }
+  });
+
+  $("logout-btn").addEventListener("click", async () => {
+    if (state.refreshToken) {
+      fetch("/auth/logout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refresh_token: state.refreshToken }),
+      }).catch(() => {});
+    }
+    clearSession();
+    await renderAuthState();
+  });
+
+  document.querySelectorAll(".nav-item").forEach((btn) => {
+    btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+  });
+
+  document.querySelectorAll("[data-goto]").forEach((btn) => {
+    btn.addEventListener("click", () => switchTab(btn.dataset.goto));
+  });
+
+  $("refresh-btn").addEventListener("click", () => refreshActiveTab());
+
+  $("scan-btn").addEventListener("click", async () => {
+    const btn = $("scan-btn");
+    btn.disabled = true;
+    try {
+      const res = await api("/api/library/scan", { method: "POST" });
+      toast(`Scan complete: ${res.added || 0} added, ${res.updated || 0} updated, ${res.removed || 0} removed`, "success");
+      await refreshActiveTab();
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  document.querySelectorAll("[data-lib-view]").forEach((btn) => {
+    btn.addEventListener("click", () => setLibView(btn.dataset.libView));
+  });
+
+  let searchDebounce = null;
+  $("lib-search").addEventListener("input", () => {
+    clearTimeout(searchDebounce);
+    searchDebounce = setTimeout(() => {
+      if (state.libView !== "tracks") setLibView("tracks");
+      else loadLibrary();
+    }, 250);
+  });
+  $("lib-sort").addEventListener("change", () => loadLibrary());
+  $("lib-filter-clear").addEventListener("click", () => {
+    state.libFilter = { artist: null, album: null };
+    loadLibrary();
+  });
+
+  // Player controls
+  $("player-play").addEventListener("click", () => {
+    if (audioEl.paused) audioEl.play();
+    else audioEl.pause();
+  });
+  $("player-prev").addEventListener("click", () => playQueueIndex(state.queueIndex - 1));
+  $("player-next").addEventListener("click", () => playQueueIndex(state.queueIndex + 1));
+  $("player-seek-bar").addEventListener("input", (e) => {
+    const dur = audioEl.duration || state.queue[state.queueIndex]?.duration || 0;
+    if (dur > 0) audioEl.currentTime = (Number(e.target.value) / 100) * dur;
+  });
+  $("player-volume").addEventListener("input", (e) => {
+    audioEl.volume = Number(e.target.value);
+  });
+  $("player-close").addEventListener("click", closePlayer);
+  $("player-quality-select").addEventListener("change", (e) => {
+    state.quality = e.target.value;
+    if (state.queueIndex >= 0 && state.queue[state.queueIndex]?.source === "local") {
+      const pos = audioEl.currentTime;
+      playQueueIndex(state.queueIndex);
+      audioEl.addEventListener(
+        "loadedmetadata",
+        () => {
+          if (pos > 0 && Number.isFinite(audioEl.duration)) audioEl.currentTime = Math.min(pos, audioEl.duration);
+        },
+        { once: true }
+      );
+    }
+  });
+
+  // YTM search & save
+  $("ytm-search-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const q = $("ytm-search-input").value.trim();
+    if (!q) return;
+    $("ytm-results").innerHTML = `<div class="empty-state">Searching YouTube Music...</div>`;
+    try {
+      const tracks = await api(`/api/ytm/search?q=${encodeURIComponent(q)}&limit=15`);
+      if (!tracks.length) {
+        $("ytm-results").innerHTML = `<div class="empty-state">No results found.</div>`;
+        return;
+      }
+      $("ytm-results").innerHTML = tracks
+        .map(
+          (t, i) => `
+          <div class="item-row">
+            <div class="item-left">
+              ${t.cover_url ? `<img class="thumb" src="${escapeHtml(t.cover_url)}" alt="" />` : `<div class="thumb">▶</div>`}
+              <div style="min-width:0">
+                <div class="item-title">${escapeHtml(t.title)}</div>
+                <div class="item-sub">${escapeHtml(t.artist)}${t.album ? ` · ${escapeHtml(t.album)}` : ""}</div>
+              </div>
+            </div>
+            <div class="item-actions">
+              <button class="btn btn-primary btn-xs" data-ytm-play="${i}">Stream</button>
+              <button class="btn btn-secondary btn-xs" data-ytm-save="${escapeHtml(t.video_id)}">Save</button>
+            </div>
+          </div>`
+        )
+        .join("");
+
+      $("ytm-results").querySelectorAll("[data-ytm-play]").forEach((btn) => {
+        btn.addEventListener("click", () => playYtmTrack(tracks[Number(btn.dataset.ytmPlay)]));
+      });
+      $("ytm-results").querySelectorAll("[data-ytm-save]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          await api(`/api/ytm/save/${encodeURIComponent(btn.dataset.ytmSave)}`, { method: "POST" });
+          toast("Download job queued", "success");
+          loadJobs();
+        });
+      });
+    } catch (err) {
+      $("ytm-results").innerHTML = `<div class="error-box">${escapeHtml(err.message)}</div>`;
+    }
+  });
+
+  $("refresh-jobs-btn").addEventListener("click", () => loadJobs());
+
+  $("ytm-auth-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await api("/api/user/ytm-auth", {
+        method: "POST",
+        body: JSON.stringify({ cookies: $("ytm-cookies").value.trim(), user_agent: navigator.userAgent }),
+      });
+      $("ytm-cookies").value = "";
+      toast("YouTube Music account connected", "success");
+      await loadYTMAuthStatus();
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
+
+  $("ytm-disconnect-btn").addEventListener("click", async () => {
+    await api("/api/user/ytm-auth", { method: "DELETE" });
+    toast("YouTube Music account disconnected", "info");
+    await loadYTMAuthStatus();
+  });
+
+  // Playlists
+  $("playlist-create-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const name = $("playlist-name-input").value.trim();
+    if (!name) return;
+    await api("/api/me/playlists", { method: "POST", body: JSON.stringify({ name }) });
+    $("playlist-name-input").value = "";
+    toast("Playlist created", "success");
+    loadPlaylistsAndActivity();
+  });
+
+  // Jam rooms
+  $("jam-create-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const name = $("jam-name-input").value.trim() || "Kuro Jam";
+    const room = await api("/api/jam/rooms", { method: "POST", body: JSON.stringify({ name }) });
+    state.createdJamRooms.unshift(room);
+    renderCreatedJamRooms();
+    connectJamWs(room.room_code);
+    toast(`Jam room ${room.room_code} created`, "success");
+  });
+
+  $("jam-join-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    connectJamWs($("jam-code-input").value);
+  });
+
+  // Invites
+  $("invite-create-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const hours = Number($("invite-hours-input").value) || 72;
+    const inv = await api("/auth/invites", { method: "POST", body: JSON.stringify({ expires_hours: hours }) });
+    toast(`Created invite ${inv.code}`, "success");
+    loadAdminTab();
+  });
+
+  $("modal-close").addEventListener("click", () => $("modal-overlay").classList.add("hidden"));
+  $("modal-overlay").addEventListener("click", (e) => {
+    if (e.target === $("modal-overlay")) $("modal-overlay").classList.add("hidden");
+  });
+
+  renderAuthState();
+})();

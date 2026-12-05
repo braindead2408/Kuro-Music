@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kuro-Music · Server Console</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <!-- Auth / First-Run Setup Screen -->
+  <div id="auth-screen" class="auth-screen">
+    <div class="auth-shell">
+      <div class="auth-brand">
+        <div class="brand-mark">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M9 18V5l12-2v13"></path>
+            <circle cx="6" cy="18" r="3"></circle>
+            <circle cx="18" cy="16" r="3"></circle>
+          </svg>
+        </div>
+        <div>
+          <h1>Kuro-Music Server</h1>
+          <p class="muted">Self-hosted hi-res &amp; YouTube Music backend</p>
+        </div>
+      </div>
+
+      <!-- Live pre-auth health strip -->
+      <div id="preauth-health" class="health-strip glass-card">
+        <div class="health-pill">
+          <span class="dot dot-muted" id="preauth-dot"></span>
+          <span id="preauth-status">Checking server...</span>
+        </div>
+        <div class="health-meta" id="preauth-meta"></div>
+      </div>
+
+      <div class="glass-card auth-card">
+        <div id="auth-tabs" class="segmented-tabs">
+          <button type="button" class="seg-btn active" data-auth-mode="login">Sign In</button>
+          <button type="button" class="seg-btn" data-auth-mode="register">Register</button>
+        </div>
+
+        <div id="setup-banner" class="alert-banner hidden">
+          <strong>First-Run Admin Setup</strong>
+          <span>No accounts exist yet. Create the initial administrator account below.</span>
+        </div>
+
+        <form id="auth-form" class="stack-md">
+          <div class="field">
+            <label for="auth-username">Username</label>
+            <input id="auth-username" type="text" autocomplete="username" placeholder="e.g. admin" required minlength="2" maxlength="64" />
+          </div>
+          <div class="field">
+            <label for="auth-password">Password</label>
+            <input id="auth-password" type="password" autocomplete="current-password" placeholder="Minimum 6 characters" required minlength="4" maxlength="128" />
+          </div>
+          <div id="invite-field" class="field hidden">
+            <label for="auth-invite">Invite Code <span id="invite-hint" class="muted"></span></label>
+            <input id="auth-invite" type="text" placeholder="KURO-XXXXXXXX" />
+          </div>
+          <div id="auth-error" class="error-box hidden"></div>
+          <button id="auth-submit" type="submit" class="btn btn-primary btn-full">Sign In</button>
+        </form>
+
+        <div class="auth-footer">
+          <a href="/docs" target="_blank" rel="noopener">OpenAPI Docs (/docs)</a>
+          <span class="muted">·</span>
+          <a href="/api/health" target="_blank" rel="noopener">Health JSON</a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main Dashboard Console -->
+  <div id="app-shell" class="app-shell hidden">
+    <aside class="sidebar">
+      <div class="sidebar-header">
+        <div class="brand-mark sm">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M9 18V5l12-2v13"></path>
+            <circle cx="6" cy="18" r="3"></circle>
+            <circle cx="18" cy="16" r="3"></circle>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">Kuro-Music</div>
+          <div id="sidebar-version" class="brand-sub">v1.0.0</div>
+        </div>
+      </div>
+
+      <nav class="nav-list" id="nav-list">
+        <button class="nav-item active" data-tab="overview">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+          <span>Overview</span>
+        </button>
+        <button class="nav-item" data-tab="library">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+          <span>Library</span>
+        </button>
+        <button class="nav-item" data-tab="ytm">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polygon points="10 8 16 12 10 16 10 8"/></svg>
+          <span>YouTube Music</span>
+        </button>
+        <button class="nav-item" data-tab="playlists">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+          <span>Playlists &amp; Activity</span>
+        </button>
+        <button class="nav-item" data-tab="jam">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          <span>Jam Rooms</span>
+        </button>
+        <button class="nav-item admin-only hidden" data-tab="admin">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          <span>Users &amp; Invites</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="quick-links">
+          <a href="/docs" target="_blank" rel="noopener">API Docs</a>
+          <a href="/redoc" target="_blank" rel="noopener">ReDoc</a>
+        </div>
+        <div class="user-card">
+          <div class="user-avatar" id="user-avatar">K</div>
+          <div class="user-meta">
+            <div id="user-name" class="user-name">user</div>
+            <div id="user-role" class="user-role">admin</div>
+          </div>
+          <button id="logout-btn" class="icon-btn" title="Sign Out">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <header class="topbar">
+        <div>
+          <h2 id="page-title">Overview</h2>
+          <p id="page-subtitle" class="muted">Server diagnostics, library status &amp; active services</p>
+        </div>
+        <div class="topbar-actions">
+          <span class="status-badge" id="topbar-health-badge">
+            <span class="dot dot-success"></span> Online
+          </span>
+          <button id="scan-btn" class="btn btn-secondary admin-only hidden">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            <span>Scan Library</span>
+          </button>
+          <button id="refresh-btn" class="btn btn-ghost">Refresh</button>
+        </div>
+      </header>
+
+      <!-- TAB: Overview -->
+      <section id="tab-overview" class="tab-panel active">
+        <div class="stats-grid" id="overview-stats"></div>
+
+        <div class="two-col">
+          <div class="glass-card panel-card">
+            <div class="card-header">
+              <h3>Storage &amp; Transcoding</h3>
+              <span id="disk-percent-badge" class="badge">0%</span>
+            </div>
+            <div class="progress-wrap">
+              <div class="progress-bar">
+                <div id="disk-progress-fill" class="progress-fill" style="width: 0%"></div>
+              </div>
+              <div class="progress-labels">
+                <span id="disk-used-label">0 B used</span>
+                <span id="disk-free-label">0 B free</span>
+              </div>
+            </div>
+            <div class="kv-list" id="capabilities-list"></div>
+          </div>
+
+          <div class="glass-card panel-card">
+            <div class="card-header">
+              <h3>Runtime Configuration</h3>
+              <span class="badge">Read-Only</span>
+            </div>
+            <div class="kv-list" id="config-list">
+              <div class="muted">Admin privileges required to view full runtime config.</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="glass-card panel-card">
+            <div class="card-header">
+              <h3>Active Jam Rooms</h3>
+              <button class="btn btn-ghost btn-sm" data-goto="jam">Manage</button>
+            </div>
+            <div id="overview-jam-list" class="list-stack"></div>
+          </div>
+
+          <div class="glass-card panel-card">
+            <div class="card-header">
+              <h3>Recent Download Jobs</h3>
+              <button class="btn btn-ghost btn-sm" data-goto="ytm">View All</button>
+            </div>
+            <div id="overview-jobs-list" class="list-stack"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: Library -->
+      <section id="tab-library" class="tab-panel">
+        <div class="toolbar glass-card">
+          <div class="segmented-tabs compact" id="library-subtabs">
+            <button class="seg-btn active" data-lib-view="tracks">Tracks</button>
+            <button class="seg-btn" data-lib-view="albums">Albums</button>
+            <button class="seg-btn" data-lib-view="artists">Artists</button>
+          </div>
+          <div class="toolbar-right">
+            <input id="lib-search" type="search" class="search-input" placeholder="Search title, artist, album..." />
+            <select id="lib-sort" class="select-input">
+              <option value="recent">Recently Added</option>
+              <option value="title">Title A-Z</option>
+              <option value="artist">Artist A-Z</option>
+              <option value="album">Album A-Z</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="lib-filter-chip" class="filter-chip hidden">
+          <span id="lib-filter-label"></span>
+          <button id="lib-filter-clear" class="btn btn-ghost btn-xs">Clear</button>
+        </div>
+
+        <div id="library-content" class="glass-card panel-card"></div>
+      </section>
+
+      <!-- TAB: YouTube Music -->
+      <section id="tab-ytm" class="tab-panel">
+        <div class="two-col">
+          <div class="glass-card panel-card">
+            <div class="card-header">
+              <h3>Search &amp; Save YouTube Music</h3>
+            </div>
+            <form id="ytm-search-form" class="inline-form">
+              <input id="ytm-search-input" type="search" placeholder="Search songs, artists, albums..." required />
+              <button type="submit" class="btn btn-primary">Search</button>
+            </form>
+            <div id="ytm-results" class="list-stack mt-md">
+              <div class="empty-state">Search YouTube Music to stream or save tracks to your local library.</div>
+            </div>
+          </div>
+
+          <div class="stack-md">
+            <div class="glass-card panel-card">
+              <div class="card-header">
+                <h3>Download Queue</h3>
+                <button id="refresh-jobs-btn" class="btn btn-ghost btn-xs">Refresh</button>
+              </div>
+              <div id="ytm-jobs-list" class="list-stack"></div>
+            </div>
+
+            <div class="glass-card panel-card">
+              <div class="card-header">
+                <h3>YTM Session Auth</h3>
+                <span id="ytm-auth-badge" class="badge">Disconnected</span>
+              </div>
+              <p class="muted small">Connect browser cookies (must include SAPISID/SID) encrypted at rest with Fernet to unlock your personal YTM library &amp; auto-mirroring.</p>
+              <form id="ytm-auth-form" class="stack-sm mt-sm">
+                <textarea id="ytm-cookies" rows="3" placeholder="Paste Cookie header string (e.g. SAPISID=...; SID=...)" required></textarea>
+                <div class="inline-actions">
+                  <button type="submit" class="btn btn-secondary btn-sm">Connect Account</button>
+                  <button id="ytm-disconnect-btn" type="button" class="btn btn-danger btn-sm hidden">Disconnect</button>
+                </div>
+              </form>
+              <div id="ytm-mirrors-wrap" class="mt-md hidden">
+                <div class="sub-heading">Mirrored Playlists</div>
+                <div id="ytm-mirrors-list" class="list-stack"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: Playlists & Activity -->
+      <section id="tab-playlists" class="tab-panel">
+        <div class="two-col">
+          <div class="glass-card panel-card">
+            <div class="card-header">
+              <h3>Playlists</h3>
+            </div>
+            <form id="playlist-create-form" class="inline-form">
+              <input id="playlist-name-input" type="text" placeholder="New playlist name..." required maxlength="120" />
+              <button type="submit" class="btn btn-primary">Create</button>
+            </form>
+            <div id="playlists-list" class="list-stack mt-md"></div>
+            <div id="playlist-detail" class="mt-md hidden"></div>
+          </div>
+
+          <div class="stack-md">
+            <div class="glass-card panel-card">
+              <div class="card-header">
+                <h3>Favorites</h3>
+                <span id="favorites-count" class="badge">0</span>
+              </div>
+              <div id="favorites-list" class="list-stack"></div>
+            </div>
+
+            <div class="glass-card panel-card">
+              <div class="card-header">
+                <h3>Play History</h3>
+                <span id="history-count" class="badge">0</span>
+              </div>
+              <div id="history-list" class="list-stack"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: Jam Rooms -->
+      <section id="tab-jam" class="tab-panel">
+        <div class="two-col">
+          <div class="glass-card panel-card">
+            <div class="card-header">
+              <h3>Create or Join Jam Room</h3>
+            </div>
+            <form id="jam-create-form" class="inline-form">
+              <input id="jam-name-input" type="text" placeholder="Room name (e.g. Late Night OLED)" value="Kuro Jam" required maxlength="80" />
+              <button type="submit" class="btn btn-primary">Create Room</button>
+            </form>
+            <form id="jam-join-form" class="inline-form mt-sm">
+              <input id="jam-code-input" type="text" placeholder="Enter 6-char room code (e.g. X7K9P2)" required maxlength="12" />
+              <button type="submit" class="btn btn-secondary">Connect WS</button>
+            </form>
+            <div id="jam-created-list" class="list-stack mt-md"></div>
+          </div>
+
+          <div class="glass-card panel-card">
+            <div class="card-header">
+              <h3>Live Jam Session</h3>
+              <span id="jam-ws-badge" class="badge">Disconnected</span>
+            </div>
+            <div id="jam-live-panel" class="empty-state">
+              Create or connect to a Jam room to monitor real-time WebSocket playback state.
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: Admin (Users & Invites) -->
+      <section id="tab-admin" class="tab-panel">
+        <div class="two-col">
+          <div class="glass-card panel-card">
+            <div class="card-header">
+              <h3>Invite Codes</h3>
+            </div>
+            <form id="invite-create-form" class="inline-form">
+              <input id="invite-hours-input" type="number" min="1" max="720" value="72" title="Expiry hours" />
+              <span class="muted small">hours expiry</span>
+              <button type="submit" class="btn btn-primary">Generate Invite</button>
+            </form>
+            <div id="invites-list" class="list-stack mt-md"></div>
+          </div>
+
+          <div class="glass-card panel-card">
+            <div class="card-header">
+              <h3>Registered Users</h3>
+              <span id="users-count" class="badge">0</span>
+            </div>
+            <div id="users-list" class="list-stack"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Persistent Bottom Web Audio Player -->
+    <footer id="player-bar" class="player-bar hidden">
+      <div class="player-track">
+        <img id="player-cover" class="player-cover" alt="" />
+        <div class="player-meta">
+          <div id="player-title" class="player-title">Nothing playing</div>
+          <div id="player-artist" class="player-artist">Select a track</div>
+        </div>
+        <span id="player-quality-badge" class="badge">ORIGINAL</span>
+      </div>
+
+      <div class="player-controls">
+        <div class="player-buttons">
+          <button id="player-prev" class="icon-btn" title="Previous">
+            <svg viewBox="0 0 24 24" fill="currentColor"><polygon points="19 20 9 12 19 4 19 20"/><rect x="5" y="4" width="2" height="16"/></svg>
+          </button>
+          <button id="player-play" class="play-btn" title="Play / Pause">
+            <svg id="play-icon" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+          </button>
+          <button id="player-next" class="icon-btn" title="Next">
+            <svg viewBox="0 0 24 24" fill="currentColor"><polygon points="5 4 15 12 5 20 5 4"/><rect x="17" y="4" width="2" height="16"/></svg>
+          </button>
+        </div>
+        <div class="player-seek">
+          <span id="player-elapsed" class="time-label">0:00</span>
+          <input id="player-seek-bar" type="range" min="0" max="100" value="0" step="0.5" />
+          <span id="player-duration" class="time-label">0:00</span>
+        </div>
+      </div>
+
+      <div class="player-extras">
+        <select id="player-quality-select" class="select-input compact" title="Stream quality">
+          <option value="original">Original</option>
+          <option value="medium">Medium</option>
+          <option value="low">Low</option>
+        </select>
+        <input id="player-volume" type="range" min="0" max="1" step="0.05" value="0.9" title="Volume" class="volume-slider" />
+        <button id="player-close" class="icon-btn player-close-btn" title="Close player" aria-label="Close player">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+      <audio id="audio-el" preload="metadata"></audio>
+    </footer>
+  </div>
+
+  <!-- Lyrics / Info Modal -->
+  <div id="modal-overlay" class="modal-overlay hidden">
+    <div class="glass-card modal-card">
+      <div class="card-header">
+        <h3 id="modal-title">Details</h3>
+        <button id="modal-close" class="btn btn-ghost btn-xs">Close</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -357,3 +357,44 @@ def test_encrypted_ytm_auth_mirrors_lyrics_and_jam_ws(
         updated = ws.receive_json()
         assert updated["is_playing"] is True
         assert updated["current_track"]["title"] == tracks[0]["title"]
+
+
+def test_backend_gui_and_admin_overview(client: TestClient):
+    # Root serves Backend GUI HTML and static assets
+    index_res = client.get("/")
+    assert index_res.status_code == 200
+    assert "Kuro-Music Server" in index_res.text
+    assert 'id="player-close"' in index_res.text
+
+    css_res = client.get("/static/styles.css")
+    assert css_res.status_code == 200
+    js_res = client.get("/static/app.js")
+    assert js_res.status_code == 200
+
+    # First user is admin and can access /api/admin/overview
+    admin_reg = client.post(
+        "/auth/register",
+        json={"username": "admin", "password": "adminpassword"},
+    )
+    assert admin_reg.status_code == 201
+    admin_headers = {"Authorization": f"Bearer {admin_reg.json()['access_token']}"}
+
+    ov_res = client.get("/api/admin/overview", headers=admin_headers)
+    assert ov_res.status_code == 200
+    ov = ov_res.json()
+    assert len(ov["users"]) == 1
+    assert ov["users"][0]["username"] == "admin"
+    assert "password_hash" not in ov["users"][0]
+    assert ov["stats"]["tracks_total"] == 1
+
+    # Non-admin user cannot access /api/admin/overview
+    inv = client.post("/auth/invites", json={"expires_hours": 12}, headers=admin_headers)
+    user_reg = client.post(
+        "/auth/register",
+        json={"username": "listener", "password": "listenerpassword", "invite_code": inv.json()["code"]},
+    )
+    assert user_reg.status_code == 201
+    user_headers = {"Authorization": f"Bearer {user_reg.json()['access_token']}"}
+    forbidden = client.get("/api/admin/overview", headers=user_headers)
+    assert forbidden.status_code == 403
+

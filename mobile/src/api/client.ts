@@ -38,7 +38,16 @@ export function normalizeServerUrl(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, "");
   if (!trimmed) return "";
   if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  return `https://${trimmed}`;
+  // Default to http:// for local hostnames, IPs, .local, or explicit :port URLs
+  const hostPart = trimmed.split("/")[0];
+  const hostOnly = hostPart.split(":")[0].toLowerCase();
+  const isIp = /^\d{1,3}(\.\d{1,3}){3}$/.test(hostOnly);
+  const isLocalOrPort =
+    hostOnly === "localhost" ||
+    !hostOnly.includes(".") ||
+    hostOnly.endsWith(".local") ||
+    hostPart.includes(":");
+  return `${isIp || isLocalOrPort ? "http" : "https"}://${trimmed}`;
 }
 
 export function resolveCoverUrl(

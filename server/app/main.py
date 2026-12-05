@@ -3,14 +3,16 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 from . import __version__
 from .config import get_settings
 from .database import Database
-from .routers import auth, health, jam, library, me, stream, user_ytm, ytm
+from .routers import auth, gui, health, jam, library, me, stream, user_ytm, ytm
 from .services.jam_service import JamManager
 from .services.library_scanner import LibraryScanner
 from .services.ytm_service import YTMusicService
@@ -81,6 +83,7 @@ def create_app() -> FastAPI:
         expose_headers=["Accept-Ranges", "Content-Range", "Content-Length", "X-Kuro-Transcode"],
     )
 
+    app.include_router(gui.router)
     app.include_router(auth.router)
     app.include_router(health.router)
     app.include_router(library.router)
@@ -89,6 +92,10 @@ def create_app() -> FastAPI:
     app.include_router(user_ytm.router)
     app.include_router(me.router)
     app.include_router(jam.router)
+
+    static_dir = Path(__file__).resolve().parent / "static"
+    static_dir.mkdir(parents=True, exist_ok=True)
+    app.mount("/static", StaticFiles(directory=static_dir), name="static")
 
     return app
 

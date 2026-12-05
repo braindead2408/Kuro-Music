@@ -1,0 +1,129 @@
+"""Backend Web GUI routes and admin overview diagnostics."""
+
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import FileResponse, RedirectResponse
+
+from ..config import Settings, get_settings
+from ..models import UserOut
+from ..security import get_db, require_admin
+
+STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
+
+router = APIRouter(tags=["gui"])
+
+
+@router.get("/", include_in_schema=False)
+async def gui_index() -> FileResponse:
+    return FileResponse(
+        STATIC_DIR / "index.html",
+        media_type="text/html",
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+@router.get("/gui", include_in_schema=False)
+@router.get("/admin", include_in_schema=False)
+async def gui_redirect() -> RedirectResponse:
+    return RedirectResponse(url="/", status_code=307)
+
+
+@router.get("/api/admin/overview")
+async def admin_overview(
+    request: Request,
+    _admin: UserOut = Depends(require_admin),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    db = get_db(request)
+
+    async with db.conn.execute(
+        "SELECT id, username, role, created_at FROM users ORDER BY created_at ASC"
+    ) as cur:
+        users = [dict(row) for row in await cur.fetchall()]
+
+    async with db.conn.execute(
+        """
+        SELECT
+            COUNT(*) AS total,
+            COALESCE(SUM(CASE WHEN source = 'local' THEN 1 ELSE 0 END), 0) AS local_count,
+            COALESCE(SUM(CASE WHEN source = 'ytm_saved' THEN 1 ELSE 0 END), 0) AS ytm_saved_count,
+            COALESCE(SUM(duration), 0) AS total_duration
+        FROM tracks
+        """
+    ) as cur:
+        track_stats = dict(await cur.fetchone())
+
+    async with db.conn.execute("SELECT COUNT(*) AS cnt FROM playlists") as cur:
+        playlists_total = (await cur.fetchone())["cnt"]
+
+    async with db.conn.execute("SELECT COUNT(*) AS cnt FROM favorites") as cur:
+        favorites_total = (await cur.fetchone())["cnt"]
+
+    async with db.conn.execute("SELECT COUNT(*) AS cnt FROM play_history") as cur:
+        history_total = (await cur.fetchone())["cnt"]
+
+    async with db.conn.execute(
+        """
+        SELECT
+            COUNT(*) AS total,
+            COALESCE(SUM(CASE WHEN used_by IS NULL THEN 1 ELSE 0 END), 0) AS unused
+        FROM invite_codes
+        """
+    ) as cur:
+        invite_stats = dict(await cur.fetchone())
+
+    async with db.conn.execute(
+        """
+        SELECT id, user_id, video_id, status, title, artist, track_id, error, created_at, updated_at
+        FROM download_jobs
+        ORDER BY created_at DESC
+        LIMIT 20
+        """
+    ) as cur:
+        recent_jobs = [dict(row) for row in await cur.fetchall()]
+
+    jam_manager = request.app.state.jam
+    jam_rooms = [
+        {
+            "room_code": room.room_code,
+            "name": room.name,
+            "host_username": room.host_username,
+            "participant_count": len(room.participants),
+            "is_playing": room.is_playing,
+            "position_sec": round(room.effective_position(), 2),
+            "current_track": room.current_track,
+        }
+        for room in jam_manager._rooms.values()
+    ]
+
+    return {
+        "users": users,
+        "stats": {
+            "tracks_total": track_stats["total"],
+            "tracks_local": track_stats["local_count"],
+            "tracks_ytm_saved": track_stats["ytm_saved_count"],
+            "total_duration_sec": round(track_stats["total_duration"] or 0, 1),
+            "playlists_total": playlists_total,
+            "favorites_total": favorites_total,
+            "history_total": history_total,
+            "invites_total": invite_stats["total"],
+            "invites_unused": invite_stats["unused"],
+            "active_jam_rooms": len(jam_rooms),
+        },
+        "jam_rooms": jam_rooms,
+        "recent_jobs": recent_jobs,
+        "config": {
+            "port": settings.port,
+            "max_transcode_bitrate": settings.max_transcode_bitrate,
+            "allow_registration": settings.allow_registration,
+            "access_token_expire_minutes": settings.access_token_expire_minutes,
+            "refresh_token_expire_days": settings.refresh_token_expire_days,
+            "ytm_cache_max_size": settings.ytm_cache_max_size,
+            "ytm_cache_ttl_seconds": settings.ytm_cache_ttl_seconds,
+            "log_level": settings.log_level,
+            "music_dir": str(settings.music_dir),
+            "config_dir": str(settings.config_dir),
+            "downloads_dir": str(settings.downloads_dir),
+        },
+    }

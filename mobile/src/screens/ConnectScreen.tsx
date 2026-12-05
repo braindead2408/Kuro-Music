@@ -88,9 +88,12 @@ export const ConnectScreen: React.FC<ConnectScreenProps> = ({ onDone }) => {
       upsertProfile(profile);
       onDone?.();
     } catch (err: unknown) {
+      const axiosErr = err as { response?: { data?: { detail?: string } }; message?: string };
       const msg =
-        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ??
-        "Authentication failed. Check credentials or invite code.";
+        axiosErr?.response?.data?.detail ??
+        (axiosErr?.response
+          ? "Authentication failed. Check credentials or invite code."
+          : axiosErr?.message || "Could not reach server. Check URL and connection.");
       Alert.alert("Connection Failed", msg);
     } finally {
       setSubmitting(false);
