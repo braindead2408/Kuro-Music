@@ -24,6 +24,7 @@
     jamRoomCode: null,
     createdJamRooms: [],
     jobsTimer: null,
+    logsTimer: null,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -90,6 +91,10 @@
     if (state.jobsTimer) {
       clearInterval(state.jobsTimer);
       state.jobsTimer = null;
+    }
+    if (state.logsTimer) {
+      clearInterval(state.logsTimer);
+      state.logsTimer = null;
     }
     closePlayer();
   }
@@ -235,12 +240,17 @@
     ytm: ["YouTube Music", "Search, stream, save tracks & manage YTM account auth"],
     playlists: ["Playlists & Activity", "Unified playlists, favorites & listening history"],
     jam: ["Jam Rooms", "Real-time listen-together WebSocket rooms"],
+    logs: ["Logs", "Live server HTTP access and application logs"],
     admin: ["Users & Invites", "Manage user accounts and generate registration invites"],
   };
 
   function switchTab(tab) {
-    if (tab === "admin" && state.user?.role !== "admin") tab = "overview";
+    if ((tab === "admin" || tab === "logs") && state.user?.role !== "admin") tab = "overview";
     state.activeTab = tab;
+    if (tab !== "logs" && state.logsTimer) {
+      clearInterval(state.logsTimer);
+      state.logsTimer = null;
+    }
     document.querySelectorAll(".nav-item").forEach((b) => {
       b.classList.toggle("active", b.dataset.tab === tab);
     });
@@ -260,6 +270,7 @@
       else if (state.activeTab === "ytm") await loadYTM();
       else if (state.activeTab === "playlists") await loadPlaylistsAndActivity();
       else if (state.activeTab === "jam") renderCreatedJamRooms();
+      else if (state.activeTab === "logs") await loadLogsTab();
       else if (state.activeTab === "admin") await loadAdminTab();
     } catch (err) {
       toast(err.message || "Failed to load data", "error");
@@ -913,6 +924,65 @@
       .join("");
   }
 
+  // ---------------------------------------------------------------------------
+  // Logs Tab
+  // ---------------------------------------------------------------------------
+  function formatLogTime(iso) {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d.toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  }
+
+  async function loadLogs() {
+    const level = $("logs-level").value;
+    const q = $("logs-search").value.trim();
+    const params = new URLSearchParams({ limit: "300" });
+    if (level) params.set("level", level);
+    if (q) params.set("q", q);
+
+    const data = await api(`/api/admin/logs?${params.toString()}`);
+    const viewer = $("logs-viewer");
+    $("logs-count-badge").textContent = `${data.logs.length} shown (${data.buffer_size} buffered)`;
+
+    if (!data.logs.length) {
+      viewer.innerHTML = `<div class="empty-state">No log entries match the current filter.</div>`;
+      return;
+    }
+
+    viewer.innerHTML = data.logs
+      .map(
+        (entry) => `
+        <div class="log-line">
+          <span class="log-ts">${escapeHtml(formatLogTime(entry.timestamp))}</span>
+          <span class="log-lvl log-lvl-${escapeHtml(entry.level)}">${escapeHtml(entry.level)}</span>
+          <span class="log-logger" title="${escapeHtml(entry.logger)}">${escapeHtml(entry.logger)}</span>
+          <span class="log-msg">${escapeHtml(entry.message)}</span>
+        </div>`
+      )
+      .join("");
+
+    if ($("logs-autoscroll").checked) {
+      viewer.scrollTop = viewer.scrollHeight;
+    }
+  }
+
+  function syncLogsPolling() {
+    if (state.logsTimer) {
+      clearInterval(state.logsTimer);
+      state.logsTimer = null;
+    }
+    if (state.activeTab === "logs" && $("logs-autorefresh").checked) {
+      state.logsTimer = setInterval(() => {
+        if (state.activeTab === "logs") loadLogs().catch(() => {});
+      }, 2000);
+    }
+  }
+
+  async function loadLogsTab() {
+    await loadLogs();
+    syncLogsPolling();
+  }
+
   function openModal(title, text) {
     $("modal-title").textContent = title;
     $("modal-body").textContent = text;
@@ -1143,6 +1213,21 @@
     const inv = await api("/auth/invites", { method: "POST", body: JSON.stringify({ expires_hours: hours }) });
     toast(`Created invite ${inv.code}`, "success");
     loadAdminTab();
+  });
+
+  // Logs controls
+  $("logs-level").addEventListener("change", () => loadLogs().catch(() => {}));
+  let logsDebounce = null;
+  $("logs-search").addEventListener("input", () => {
+    clearTimeout(logsDebounce);
+    logsDebounce = setTimeout(() => loadLogs().catch(() => {}), 200);
+  });
+  $("logs-autorefresh").addEventListener("change", syncLogsPolling);
+  $("logs-refresh-btn").addEventListener("click", () => loadLogs().catch((err) => toast(err.message, "error")));
+  $("logs-clear-btn").addEventListener("click", async () => {
+    await api("/api/admin/logs", { method: "DELETE" });
+    toast("Log buffer cleared", "info");
+    loadLogs().catch(() => {});
   });
 
   $("modal-close").addEventListener("click", () => $("modal-overlay").classList.add("hidden"));

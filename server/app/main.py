@@ -15,6 +15,7 @@ from .database import Database
 from .routers import auth, gui, health, jam, library, me, stream, user_ytm, ytm
 from .services.jam_service import JamManager
 from .services.library_scanner import LibraryScanner
+from .services.log_buffer import install_log_buffer
 from .services.ytm_service import YTMusicService
 
 
@@ -29,6 +30,7 @@ def configure_logging(level: str) -> None:
 async def lifespan(app: FastAPI):
     settings = get_settings()
     configure_logging(settings.log_level)
+    install_log_buffer()
     logger = logging.getLogger("kuro.main")
 
     settings.ensure_directories()

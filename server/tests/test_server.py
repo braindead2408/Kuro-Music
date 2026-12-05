@@ -365,6 +365,7 @@ def test_backend_gui_and_admin_overview(client: TestClient):
     assert index_res.status_code == 200
     assert "Kuro-Music Server" in index_res.text
     assert 'id="player-close"' in index_res.text
+    assert 'id="logs-viewer"' in index_res.text
 
     css_res = client.get("/static/styles.css")
     assert css_res.status_code == 200
@@ -397,4 +398,18 @@ def test_backend_gui_and_admin_overview(client: TestClient):
     user_headers = {"Authorization": f"Bearer {user_reg.json()['access_token']}"}
     forbidden = client.get("/api/admin/overview", headers=user_headers)
     assert forbidden.status_code == 403
+    assert client.get("/api/admin/logs", headers=user_headers).status_code == 403
+
+    # Admin can inspect, filter, and clear live logs
+    import logging
+    logging.getLogger("kuro.test").warning("sample diagnostic log entry")
+    logs_res = client.get("/api/admin/logs?level=WARNING&q=diagnostic", headers=admin_headers)
+    assert logs_res.status_code == 200
+    logs_body = logs_res.json()
+    assert any("sample diagnostic log entry" in e["message"] for e in logs_body["logs"])
+
+    clear_res = client.delete("/api/admin/logs", headers=admin_headers)
+    assert clear_res.status_code == 204
+    after_clear = client.get("/api/admin/logs", headers=admin_headers).json()
+    assert after_clear["buffer_size"] == 0
 

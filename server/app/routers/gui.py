@@ -2,12 +2,13 @@
 
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request, status
 from fastapi.responses import FileResponse, RedirectResponse
 
 from ..config import Settings, get_settings
 from ..models import UserOut
 from ..security import get_db, require_admin
+from ..services.log_buffer import get_log_buffer
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 
@@ -127,3 +128,22 @@ async def admin_overview(
             "downloads_dir": str(settings.downloads_dir),
         },
     }
+
+
+@router.get("/api/admin/logs")
+async def get_admin_logs(
+    level: str | None = Query(default=None, pattern=r"^(DEBUG|INFO|WARNING|ERROR|CRITICAL)$"),
+    q: str | None = Query(default=None, max_length=200),
+    since_seq: int = Query(default=0, ge=0),
+    limit: int = Query(default=200, ge=1, le=500),
+    _admin: UserOut = Depends(require_admin),
+) -> dict:
+    return get_log_buffer().query(level=level, q=q, since_seq=since_seq, limit=limit)
+
+
+@router.delete("/api/admin/logs", status_code=status.HTTP_204_NO_CONTENT)
+async def clear_admin_logs(
+    _admin: UserOut = Depends(require_admin),
+) -> None:
+    get_log_buffer().clear()
+

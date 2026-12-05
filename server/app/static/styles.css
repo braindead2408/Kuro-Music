@@ -1044,6 +1044,105 @@ input[type="range"] {
   color: #fca5a5;
 }
 
+/* Logs Viewer */
+.checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.checkbox-label input[type="checkbox"] {
+  width: auto;
+  accent-color: var(--accent);
+}
+
+.log-viewer {
+  background: var(--bg-base);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  height: 520px;
+  overflow-y: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.log-line {
+  display: grid;
+  grid-template-columns: 84px 66px 135px 1fr;
+  gap: 10px;
+  align-items: baseline;
+  padding: 3px 6px;
+  border-radius: 6px;
+  word-break: break-word;
+}
+
+.log-line:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.log-ts {
+  color: var(--text-muted);
+}
+
+.log-lvl {
+  font-weight: 700;
+  font-size: 11px;
+  text-align: center;
+  border-radius: 4px;
+  padding: 1px 4px;
+}
+
+.log-lvl-INFO {
+  color: #38bdf8;
+  background: rgba(56, 189, 248, 0.12);
+}
+
+.log-lvl-WARNING {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.14);
+}
+
+.log-lvl-ERROR,
+.log-lvl-CRITICAL {
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.18);
+}
+
+.log-lvl-DEBUG {
+  color: var(--text-muted);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.log-logger {
+  color: #c4b5fd;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.log-msg {
+  color: var(--text-primary);
+  white-space: pre-wrap;
+}
+
+@media (max-width: 860px) {
+  .log-line {
+    grid-template-columns: 1fr;
+    gap: 2px;
+    border-bottom: 1px solid var(--border-subtle);
+    padding-bottom: 6px;
+  }
+}
+
 /* Modal & Toast */
 .modal-overlay {
   position: fixed;
