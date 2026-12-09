@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <radialGradient id="bgGlow" cx="35%" cy="28%" r="75%">
+      <stop offset="0%" stop-color="#221944" />
+      <stop offset="55%" stop-color="#0E0D14" />
+      <stop offset="100%" stop-color="#09090B" />
+    </radialGradient>
+    <linearGradient id="kuroGrad" x1="25%" y1="15%" x2="80%" y2="85%">
+      <stop offset="0%" stop-color="#C4B5FD" />
+      <stop offset="48%" stop-color="#8B5CF6" />
+      <stop offset="100%" stop-color="#38BDF8" />
+    </linearGradient>
+    <linearGradient id="ringGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#8B5CF6" stop-opacity="0.55" />
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.2" />
+    </linearGradient>
+  </defs>
+
+  <!-- Full-bleed OLED Backdrop (iOS/Expo icon spec) -->
+  <rect width="1024" height="1024" fill="url(#bgGlow)" />
+
+  <!-- Subtle Vinyl / Hi-Res Acoustic Rings -->
+  <circle cx="512" cy="512" r="368" fill="none" stroke="url(#ringGrad)" stroke-width="10" />
+  <circle cx="512" cy="512" r="312" fill="none" stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="4" />
+  <circle cx="512" cy="512" r="256" fill="none" stroke="#8B5CF6" stroke-opacity="0.12" stroke-width="3" />
+
+  <!-- Left Stem (Audio Bar) -->
+  <rect x="308" y="292" width="76" height="440" rx="38" fill="url(#kuroGrad)" />
+
+  <!-- K Chevron / Play Arm -->
+  <path
+    d="M 664 304 C 680 288 708 292 718 312 C 728 332 722 354 704 370 L 502 512 L 704 654 C 722 670 728 692 718 712 C 708 732 680 736 664 720 L 424 548 C 402 532 402 492 424 476 Z"
+    fill="url(#kuroGrad)"
+  />
+
+  <!-- Acoustic Pulse Inside K Mouth -->
+  <circle cx="596" cy="512" r="18" fill="#09090B" stroke="#38BDF8" stroke-width="8" />
+  <rect x="646" y="472" width="22" height="80" rx="11" fill="#38BDF8" fill-opacity="0.9" />
+  <rect x="686" y="490" width="22" height="44" rx="11" fill="#C4B5FD" fill-opacity="0.75" />
+</svg>

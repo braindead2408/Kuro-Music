@@ -3,7 +3,17 @@
     access: "kuro_access_token",
     refresh: "kuro_refresh_token",
     user: "kuro_user",
+    theme: "kuro_theme",
   };
+
+  function applyWebTheme(themeId) {
+    const valid = ["obsidian", "slate", "crimson", "emerald"].includes(themeId) ? themeId : "obsidian";
+    document.documentElement.setAttribute("data-theme", valid);
+    localStorage.setItem(STORAGE_KEYS.theme, valid);
+    const sel = document.getElementById("web-theme-select");
+    if (sel) sel.value = valid;
+  }
+  applyWebTheme(localStorage.getItem(STORAGE_KEYS.theme) || "obsidian");
 
   const state = {
     accessToken: localStorage.getItem(STORAGE_KEYS.access),
@@ -333,7 +343,8 @@
 
     if (ov) {
       const c = ov.config;
-      $("config-list").innerHTML = [
+      const t = ov.tunnel || {};
+      const rows = [
         ["Listen Port", c.port],
         ["Max Transcode Bitrate", `${c.max_transcode_bitrate} kbps`],
         ["Access / Refresh TTL", `${c.access_token_expire_minutes}m / ${c.refresh_token_expire_days}d`],
@@ -341,7 +352,10 @@
         ["Music Dir", c.music_dir],
         ["Config Dir", c.config_dir],
         ["Downloads Dir", c.downloads_dir],
-      ]
+      ];
+      if (t.discovery_url) rows.unshift(["Discovery Worker", t.discovery_url]);
+      if (t.active_url) rows.unshift(["Active Quick Tunnel", t.active_url]);
+      $("config-list").innerHTML = rows
         .map(([k, v]) => `<div class="kv-row"><span class="kv-key">${escapeHtml(k)}</span><span class="kv-val">${escapeHtml(v)}</span></div>`)
         .join("");
 
@@ -435,6 +449,8 @@
                 <button class="btn btn-primary btn-xs" data-play-idx="${idx}">Play</button>
                 <button class="btn btn-ghost btn-xs" data-fav-idx="${idx}">${isFav ? "♥" : "♡"}</button>
                 <button class="btn btn-ghost btn-xs" data-lyrics-id="${escapeHtml(t.id)}">Lyrics</button>
+                <button class="btn btn-ghost btn-xs" data-hd-cover="${escapeHtml(t.id)}">HD Cover</button>
+                <button class="btn btn-danger btn-xs" data-del-track="${escapeHtml(t.id)}">Remove</button>
               </div>
             </div>`;
         })
@@ -469,6 +485,31 @@
         btn.addEventListener("click", async () => {
           const data = await api(`/api/library/tracks/${btn.dataset.lyricsId}/lyrics`);
           openModal("Synced Lyrics (.lrc)", data.synced_lrc || "No embedded or .lrc lyrics found for this track.");
+        });
+      });
+      container.querySelectorAll("[data-hd-cover]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          btn.disabled = true;
+          try {
+            await api(`/api/library/tracks/${encodeURIComponent(btn.dataset.hdCover)}/hd-cover`, { method: "POST" });
+            toast("Updated HD cover art", "success");
+            loadLibrary();
+          } catch (err) {
+            toast(err.message, "error");
+          } finally {
+            btn.disabled = false;
+          }
+        });
+      });
+      container.querySelectorAll("[data-del-track]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          try {
+            const res = await api(`/api/library/tracks/${encodeURIComponent(btn.dataset.delTrack)}`, { method: "DELETE" });
+            toast(res.file_deleted ? "Removed track and deleted server file" : "Removed track for your account", "info");
+            loadLibrary();
+          } catch (err) {
+            toast(err.message, "error");
+          }
         });
       });
     } else if (state.libView === "albums") {
@@ -1234,6 +1275,7 @@
   $("modal-overlay").addEventListener("click", (e) => {
     if (e.target === $("modal-overlay")) $("modal-overlay").classList.add("hidden");
   });
+  $("web-theme-select").addEventListener("change", (e) => applyWebTheme(e.target.value));
 
   renderAuthState();
 })();

@@ -1,10 +1,11 @@
 import React from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { BlurView } from "expo-blur";
+import { LinearGradient } from "expo-linear-gradient";
 import type { BottomTabBarProps } from "@react-navigation/bottom-tabs";
 import { Disc3, Home, Library, Search } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { theme } from "../theme/tokens";
+import { theme, useTheme } from "../theme/tokens";
 
 export const GlassTabBar: React.FC<BottomTabBarProps> = ({
   state,
@@ -12,14 +13,22 @@ export const GlassTabBar: React.FC<BottomTabBarProps> = ({
   navigation,
 }) => {
   const insets = useSafeAreaInsets();
+  const activeTheme = useTheme();
 
   return (
     <View
       pointerEvents="box-none"
       style={[styles.wrapper, { paddingBottom: Math.max(insets.bottom, 12) }]}
     >
-      <BlurView intensity={45} tint="dark" style={styles.blurPill}>
-        <View style={styles.glassOverlay}>
+      <BlurView
+        intensity={75}
+        tint="dark"
+        style={[styles.blurPill, { borderColor: activeTheme.colors.glass.border }]}
+      >
+        <LinearGradient
+          colors={[activeTheme.colors.glass.playerTop, activeTheme.colors.glass.playerBottom]}
+          style={styles.glassOverlay}
+        >
           {state.routes.map((route, index) => {
             const isFocused = state.index === index;
             const { options } = descriptors[route.key] ?? {};
@@ -40,30 +49,33 @@ export const GlassTabBar: React.FC<BottomTabBarProps> = ({
             };
 
             const color = isFocused
-              ? theme.colors.text.primary
-              : theme.colors.text.muted;
+              ? activeTheme.colors.text.primary
+              : activeTheme.colors.text.muted;
 
             const Icon =
               route.name === "Home"
                 ? Home
                 : route.name === "YTMusic"
-                ? Disc3
-                : route.name === "Search"
-                ? Search
-                : Library;
+                  ? Disc3
+                  : route.name === "Search"
+                    ? Search
+                    : Library;
 
             return (
               <Pressable
                 key={route.key}
                 onPress={onPress}
-                style={[styles.tabItem, isFocused && styles.tabItemActive]}
+                style={[
+                  styles.tabItem,
+                  isFocused && { backgroundColor: activeTheme.colors.glass.surfaceStrong },
+                ]}
               >
                 <Icon size={20} color={color} strokeWidth={isFocused ? 2.4 : 1.9} />
                 <Text style={[styles.label, { color }]}>{label}</Text>
               </Pressable>
             );
           })}
-        </View>
+        </LinearGradient>
       </BlurView>
     </View>
   );
@@ -80,11 +92,14 @@ const styles = StyleSheet.create({
     borderRadius: theme.radius.xl,
     overflow: "hidden",
     borderWidth: 1,
-    borderColor: theme.colors.glass.border,
+    shadowColor: "#000",
+    shadowOpacity: 0.4,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 8,
   },
   glassOverlay: {
     flexDirection: "row",
-    backgroundColor: theme.colors.glass.surface,
     paddingVertical: 8,
     paddingHorizontal: 8,
   },
@@ -95,9 +110,6 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     borderRadius: theme.radius.lg,
     gap: 3,
-  },
-  tabItemActive: {
-    backgroundColor: theme.colors.glass.surfaceStrong,
   },
   label: {
     fontSize: 11,

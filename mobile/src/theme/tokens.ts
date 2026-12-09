@@ -1,32 +1,180 @@
 import { getColors } from "react-native-image-colors";
+import { useAppStore } from "../store/useAppStore";
 
-export const theme = {
+export type AppThemeId = "obsidian" | "slate" | "crimson" | "emerald";
+
+export interface ThemePreset {
+  id: AppThemeId;
+  name: string;
+  subtitle: string;
   colors: {
     bg: {
-      base: "#09090B",
-      elevated: "#131316",
-      elevatedHover: "#1A1A1F",
-      subtle: "#18181B",
-    },
+      base: string;
+      elevated: string;
+      elevatedHover: string;
+      subtle: string;
+    };
     glass: {
-      surface: "rgba(255, 255, 255, 0.06)",
-      surfaceStrong: "rgba(255, 255, 255, 0.11)",
-      border: "rgba(255, 255, 255, 0.10)",
-      borderSubtle: "rgba(255, 255, 255, 0.06)",
-    },
+      surface: string;
+      surfaceStrong: string;
+      playerTop: string;
+      playerBottom: string;
+      border: string;
+      borderSubtle: string;
+    };
     text: {
-      primary: "#FAFAFA",
-      secondary: "#A1A1AA",
-      muted: "#71717A",
-    },
+      primary: string;
+      secondary: string;
+      muted: string;
+    };
     accent: {
-      default: "#8B5CF6",
-      secondary: "#38BDF8",
-      success: "#22C55E",
-      warning: "#F59E0B",
-      danger: "#EF4444",
+      default: string;
+      secondary: string;
+      glowSecondary: string;
+      success: string;
+      warning: string;
+      danger: string;
+    };
+  };
+}
+
+const SHARED_TEXT = {
+  primary: "#FAFAFA",
+  secondary: "#A1A1AA",
+  muted: "#71717A",
+} as const;
+
+export const THEME_PRESETS: Record<AppThemeId, ThemePreset> = {
+  obsidian: {
+    id: "obsidian",
+    name: "OLED Obsidian",
+    subtitle: "True black • Electric violet",
+    colors: {
+      bg: {
+        base: "#09090B",
+        elevated: "#131316",
+        elevatedHover: "#1A1A1F",
+        subtle: "#18181B",
+      },
+      glass: {
+        surface: "rgba(255, 255, 255, 0.06)",
+        surfaceStrong: "rgba(255, 255, 255, 0.11)",
+        playerTop: "rgba(20, 20, 25, 0.84)",
+        playerBottom: "rgba(9, 9, 11, 0.96)",
+        border: "rgba(255, 255, 255, 0.11)",
+        borderSubtle: "rgba(255, 255, 255, 0.06)",
+      },
+      text: { ...SHARED_TEXT },
+      accent: {
+        default: "#8B5CF6",
+        secondary: "#38BDF8",
+        glowSecondary: "#1E1B4B",
+        success: "#22C55E",
+        warning: "#F59E0B",
+        danger: "#EF4444",
+      },
     },
   },
+  slate: {
+    id: "slate",
+    name: "Midnight Slate",
+    subtitle: "Deep navy • Sky blue",
+    colors: {
+      bg: {
+        base: "#070D19",
+        elevated: "#0F172A",
+        elevatedHover: "#17233C",
+        subtle: "#131D33",
+      },
+      glass: {
+        surface: "rgba(148, 163, 184, 0.09)",
+        surfaceStrong: "rgba(148, 163, 184, 0.16)",
+        playerTop: "rgba(15, 23, 42, 0.86)",
+        playerBottom: "rgba(7, 13, 25, 0.96)",
+        border: "rgba(148, 163, 184, 0.16)",
+        borderSubtle: "rgba(148, 163, 184, 0.08)",
+      },
+      text: { ...SHARED_TEXT, secondary: "#94A3B8", muted: "#64748B" },
+      accent: {
+        default: "#38BDF8",
+        secondary: "#818CF8",
+        glowSecondary: "#0C2D48",
+        success: "#22C55E",
+        warning: "#F59E0B",
+        danger: "#EF4444",
+      },
+    },
+  },
+  crimson: {
+    id: "crimson",
+    name: "Crimson Noir",
+    subtitle: "Charcoal rose • Warm crimson",
+    colors: {
+      bg: {
+        base: "#0C080A",
+        elevated: "#181014",
+        elevatedHover: "#22161C",
+        subtle: "#1E1318",
+      },
+      glass: {
+        surface: "rgba(255, 228, 235, 0.07)",
+        surfaceStrong: "rgba(255, 228, 235, 0.13)",
+        playerTop: "rgba(24, 16, 20, 0.86)",
+        playerBottom: "rgba(12, 8, 10, 0.96)",
+        border: "rgba(255, 228, 235, 0.12)",
+        borderSubtle: "rgba(255, 228, 235, 0.07)",
+      },
+      text: { ...SHARED_TEXT, secondary: "#B8A6AE", muted: "#7C6A72" },
+      accent: {
+        default: "#F43F5E",
+        secondary: "#FB7185",
+        glowSecondary: "#3F0F1C",
+        success: "#22C55E",
+        warning: "#F59E0B",
+        danger: "#EF4444",
+      },
+    },
+  },
+  emerald: {
+    id: "emerald",
+    name: "Emerald Studio",
+    subtitle: "Forest obsidian • Studio mint",
+    colors: {
+      bg: {
+        base: "#060F0C",
+        elevated: "#0E1D17",
+        elevatedHover: "#152820",
+        subtle: "#11221B",
+      },
+      glass: {
+        surface: "rgba(209, 250, 229, 0.07)",
+        surfaceStrong: "rgba(209, 250, 229, 0.13)",
+        playerTop: "rgba(14, 29, 23, 0.86)",
+        playerBottom: "rgba(6, 15, 12, 0.96)",
+        border: "rgba(209, 250, 229, 0.12)",
+        borderSubtle: "rgba(209, 250, 229, 0.07)",
+      },
+      text: { ...SHARED_TEXT, secondary: "#9BB5AB", muted: "#648276" },
+      accent: {
+        default: "#10B981",
+        secondary: "#34D399",
+        glowSecondary: "#0A2E22",
+        success: "#22C55E",
+        warning: "#F59E0B",
+        danger: "#EF4444",
+      },
+    },
+  },
+};
+
+export const THEME_LIST: ThemePreset[] = [
+  THEME_PRESETS.obsidian,
+  THEME_PRESETS.slate,
+  THEME_PRESETS.crimson,
+  THEME_PRESETS.emerald,
+];
+
+const SHARED_METRICS = {
   spacing: {
     xs: 4,
     sm: 8,
@@ -51,6 +199,24 @@ export const theme = {
     micro: { fontSize: 10, fontWeight: "700" as const, letterSpacing: 0.6 },
   },
 } as const;
+
+export const theme = {
+  ...THEME_PRESETS.obsidian,
+  ...SHARED_METRICS,
+} as const;
+
+export function getThemeTokens(themeId?: AppThemeId | null) {
+  const preset = (themeId && THEME_PRESETS[themeId]) || THEME_PRESETS.obsidian;
+  return {
+    ...preset,
+    ...SHARED_METRICS,
+  };
+}
+
+export function useTheme() {
+  const themeId = useAppStore((s) => s.themeId);
+  return getThemeTokens(themeId);
+}
 
 export interface AmbientPalette {
   primary: string;

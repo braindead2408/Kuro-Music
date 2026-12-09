@@ -18,6 +18,7 @@ from fastapi import HTTPException, Request, Response, status
 from fastapi.responses import StreamingResponse
 from yt_dlp import YoutubeDL
 from ytmusicapi import YTMusic
+from ytmusicapi.helpers import get_authorization
 
 from ..config import Settings
 from ..database import Database
@@ -111,11 +112,34 @@ def _parse_duration_seconds(raw_duration: Any, duration_text: str | None) -> flo
     return None
 
 
+def upgrade_hd_cover_url(url: str | None) -> str | None:
+    """Upgrade Google/YouTube Music thumbnail URLs to crisp 1200x1200 square HD artwork."""
+    if not url:
+        return None
+    if "googleusercontent.com" in url or "ggpht.com" in url:
+        # e.g. ...=w120-h120-l90-rj -> ...=w1200-h1200-l90-rj
+        if "=" in url:
+            base, _, suffix = url.rpartition("=")
+            if re.match(r"^[whs]\d+", suffix):
+                return f"{base}=w1200-h1200-l90-rj"
+        return f"{url}=w1200-h1200-l90-rj"
+    if "i.ytimg.com" in url:
+        return re.sub(r"/(default|mqdefault|hqdefault|sddefault)\.jpg", "/maxresdefault.jpg", url)
+    return url
+
+
 def _pick_best_thumbnail(thumbnails: list[dict[str, Any]] | None) -> str | None:
     if not thumbnails:
         return None
-    best = max(thumbnails, key=lambda t: (t.get("width") or 0) * (t.get("height") or 0))
-    return best.get("url")
+    # Prefer square thumbnails (YTM album art) over rectangular video frames when available
+    best = max(
+        thumbnails,
+        key=lambda t: (
+            1 if (t.get("width") and t.get("width") == t.get("height")) else 0,
+            (t.get("width") or 0) * (t.get("height") or 0),
+        ),
+    )
+    return upgrade_hd_cover_url(best.get("url"))
 
 
 def _sanitize_filename(value: str) -> str:
@@ -123,24 +147,50 @@ def _sanitize_filename(value: str) -> str:
     return cleaned[:100] or "Unknown"
 
 
+def _parse_cookie_map(raw_cookies: str) -> dict[str, str]:
+    parsed: dict[str, str] = {}
+    for part in raw_cookies.split(";"):
+        chunk = part.strip()
+        if not chunk or "=" not in chunk:
+            continue
+        key, _, value = chunk.partition("=")
+        parsed[key.strip()] = value.strip()
+    return parsed
+
+
 def build_browser_auth_payload(payload: YTMAuthConnectRequest) -> dict[str, str]:
     """Build ytmusicapi browser-auth header dictionary from captured Google/YouTube cookies."""
     cookies = payload.cookies.strip()
-    has_session_token = any(
-        key in cookies
-        for key in ("SAPISID=", "__Secure-3PAPISID=", "SID=", "__Secure-3PSID=", "HSID=")
+    cookie_map = _parse_cookie_map(cookies)
+    sapisid = (
+        cookie_map.get("__Secure-3PAPISID")
+        or cookie_map.get("SAPISID")
+        or cookie_map.get("__Secure-1PAPISID")
     )
-    if not has_session_token:
+    has_session_token = bool(sapisid) or any(
+        k in cookie_map for k in ("SID", "__Secure-3PSID", "HSID", "SSID")
+    )
+    if not has_session_token or not sapisid:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Captured cookies do not contain an authenticated Google/YouTube session (missing SAPISID/SID).",
+            detail=(
+                "Captured cookies do not contain an authenticated Google/YouTube session "
+                "(missing SAPISID / __Secure-3PAPISID)."
+            ),
         )
+
+    if "__Secure-3PAPISID" not in cookie_map:
+        cookies = f"{cookies}; __Secure-3PAPISID={sapisid}"
+
+    origin = "https://music.youtube.com"
     return {
         "Accept": "*/*",
         "Accept-Language": "en-US,en;q=0.9",
+        "Authorization": get_authorization(f"{sapisid} {origin}"),
         "Content-Type": "application/json",
-        "Origin": "https://music.youtube.com",
-        "Referer": "https://music.youtube.com/",
+        "Origin": origin,
+        "X-Origin": origin,
+        "Referer": f"{origin}/",
         "User-Agent": (payload.user_agent or DEFAULT_BROWSER_UA).strip(),
         "X-Goog-AuthUser": payload.auth_user or "0",
         "Cookie": cookies,
@@ -208,9 +258,21 @@ class YTMusicService:
             account_label = await asyncio.to_thread(_verify)
         except Exception as exc:
             logger.warning("YTM account verification failed for user %s: %s", user_id, exc)
+            cookie_map = _parse_cookie_map(payload.cookies)
+            missing_httponly = not any(
+                k in cookie_map for k in ("HSID", "SSID", "__Secure-1PSID", "__Secure-3PSID")
+            )
+            hint = (
+                " Missing HttpOnly Google session cookies (HSID/SSID/__Secure-3PSID). "
+                "Mobile WebView document.cookie cannot read HttpOnly cookies—paste your full "
+                "Cookie header from desktop browser DevTools on music.youtube.com in the Web Console "
+                "(YouTube Music -> YTM Session Auth)."
+                if missing_httponly
+                else ""
+            )
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                detail=f"YouTube Music rejected these session cookies: {exc}",
+                detail=f"YouTube Music rejected these session cookies: {exc}.{hint}",
             ) from exc
 
         encrypted = encrypt_secret_payload(auth_json, self.settings)
@@ -479,12 +541,58 @@ class YTMusicService:
             "subscribed_artists": artists,
         }
 
+    def _extract_playlist_via_ytdlp(self, playlist_id: str) -> dict[str, Any]:
+        opts = {
+            "quiet": True,
+            "no_warnings": True,
+            "extract_flat": "in_playlist",
+            "skip_download": True,
+            "ignoreerrors": True,
+        }
+        url = f"https://www.youtube.com/playlist?list={playlist_id}"
+        with YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=False) or {}
+        entries = info.get("entries") or []
+        tracks: list[dict[str, Any]] = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            vid = entry.get("id")
+            if not vid or len(str(vid)) > 20:
+                continue
+            artist_name = entry.get("uploader") or entry.get("channel") or "Unknown Artist"
+            thumbs = entry.get("thumbnails")
+            if not thumbs and entry.get("thumbnail"):
+                thumbs = [{"url": entry["thumbnail"], "width": 480, "height": 360}]
+            tracks.append(
+                {
+                    "videoId": vid,
+                    "title": entry.get("title") or "Unknown Title",
+                    "artists": [{"name": artist_name}],
+                    "duration_seconds": entry.get("duration"),
+                    "thumbnails": thumbs,
+                }
+            )
+        return {
+            "title": info.get("title") or "Playlist",
+            "description": info.get("description"),
+            "thumbnails": info.get("thumbnails"),
+            "tracks": tracks,
+        }
+
     async def get_ytm_playlist_detail(self, user_id: str, playlist_id: str) -> dict[str, Any]:
+        clean_id = playlist_id[2:] if playlist_id.startswith("VL") and len(playlist_id) > 4 else playlist_id
         ytm, _ = await self._get_user_ytmusic(user_id, require_auth=False)
         try:
-            raw = await asyncio.to_thread(ytm.get_playlist, playlist_id, 100)
-        except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"Failed to load playlist: {exc}") from exc
+            raw = await asyncio.to_thread(ytm.get_playlist, clean_id, None)
+        except Exception as ytm_exc:
+            logger.info("ytmusicapi get_playlist failed for %s (%s); trying yt-dlp fallback", clean_id, ytm_exc)
+            try:
+                raw = await asyncio.to_thread(self._extract_playlist_via_ytdlp, clean_id)
+                if not raw.get("tracks"):
+                    raise ValueError("No tracks returned by yt-dlp")
+            except Exception as exc:
+                raise HTTPException(status_code=502, detail=f"Failed to load playlist: {ytm_exc}") from exc
 
         raw_tracks = raw.get("tracks") or []
         saved_map = await self._map_saved_track_ids(
@@ -494,12 +602,12 @@ class YTMusicService:
 
         async with self.db.conn.execute(
             "SELECT auto_mirror, last_synced_at FROM mirrored_ytm_playlists WHERE user_id = ? AND ytm_playlist_id = ?",
-            (user_id, playlist_id),
+            (user_id, clean_id),
         ) as cur:
             mirror_row = await cur.fetchone()
 
         return {
-            "playlist_id": playlist_id,
+            "playlist_id": clean_id,
             "title": raw.get("title") or "Playlist",
             "description": raw.get("description"),
             "cover_url": _pick_best_thumbnail(raw.get("thumbnails")),
@@ -902,6 +1010,11 @@ class YTMusicService:
                 shutil.move(str(staged_file), str(dest_path))
                 track_id = await self.scanner.index_file(dest_path, ytm_video_id_override=video_id)
 
+                if track_id:
+                    hd_cover = await self.fetch_hd_cover_bytes(title, artist, video_id=video_id)
+                    if hd_cover:
+                        await self.scanner.update_track_cover(track_id, hd_cover, embed_in_file=True)
+
                 # Fetch & save synced lyrics sidecar + SQLite column
                 lrc = await self._fetch_lrclib_synced_lyrics(title, artist, duration)
                 if lrc and track_id:
@@ -922,3 +1035,96 @@ class YTMusicService:
             finally:
                 shutil.rmtree(staging_dir, ignore_errors=True)
                 self._queue.task_done()
+
+    async def fetch_hd_cover_bytes(
+        self, title: str, artist: str, video_id: str | None = None
+    ) -> bytes | None:
+        """Fetch genuine 1:1 square HD cover art from YTM get_song or iTunes Search API."""
+        candidate_urls: list[str] = []
+
+        if video_id:
+            try:
+                song = await asyncio.to_thread(self._get_ytmusic().get_song, video_id)
+                thumbs = (
+                    (song or {}).get("videoDetails", {}).get("thumbnail", {}).get("thumbnails")
+                    or []
+                )
+                for t in sorted(
+                    thumbs,
+                    key=lambda x: (
+                        1 if x.get("width") and x.get("width") == x.get("height") else 0,
+                        (x.get("width") or 0) * (x.get("height") or 0),
+                    ),
+                    reverse=True,
+                ):
+                    raw_u = t.get("url")
+                    if raw_u and ("googleusercontent.com" in raw_u or "ggpht.com" in raw_u):
+                        hd_u = upgrade_hd_cover_url(raw_u)
+                        if hd_u:
+                            candidate_urls.append(hd_u)
+            except Exception:
+                pass
+
+        # iTunes Search API fallback returns crisp 1200x1200 square album artwork
+        clean_artist = re.sub(r"\s*,\s*.*$", "", (artist or "")).strip()
+        clean_title = re.sub(r"\s*[\(\[].*?[\)\]]", "", (title or "")).strip() or title
+        query = f"{clean_artist} {clean_title}".strip()
+        if query:
+            try:
+                res = await self._http.get(
+                    "https://itunes.apple.com/search",
+                    params={"term": query, "entity": "song", "limit": "5"},
+                    timeout=8.0,
+                )
+                if res.status_code == 200:
+                    for item in res.json().get("results") or []:
+                        art = item.get("artworkUrl100")
+                        if art:
+                            candidate_urls.append(
+                                re.sub(r"\d+x\d+bb", "1200x1200bb", art)
+                            )
+                            break
+            except Exception:
+                pass
+
+        for url in candidate_urls:
+            try:
+                resp = await self._http.get(url, timeout=10.0)
+                if resp.status_code == 200 and resp.content and len(resp.content) > 4096:
+                    return resp.content
+            except Exception:
+                continue
+        return None
+
+    async def refresh_track_hd_cover(self, track_id: str) -> str | None:
+        async with self.db.conn.execute(
+            "SELECT id, title, artist, ytm_video_id FROM tracks WHERE id = ?",
+            (track_id,),
+        ) as cur:
+            row = await cur.fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Track not found")
+        hd_bytes = await self.fetch_hd_cover_bytes(
+            row["title"], row["artist"], video_id=row["ytm_video_id"]
+        )
+        if not hd_bytes:
+            return None
+        return await self.scanner.update_track_cover(track_id, hd_bytes, embed_in_file=True)
+
+    async def refresh_all_hd_covers(self) -> dict[str, int]:
+        async with self.db.conn.execute(
+            "SELECT id, title, artist, ytm_video_id FROM tracks"
+        ) as cur:
+            rows = await cur.fetchall()
+        updated = 0
+        for r in rows:
+            hd_bytes = await self.fetch_hd_cover_bytes(
+                r["title"], r["artist"], video_id=r["ytm_video_id"]
+            )
+            if hd_bytes:
+                cover_hash = await self.scanner.update_track_cover(
+                    r["id"], hd_bytes, embed_in_file=True
+                )
+                if cover_hash:
+                    updated += 1
+        return {"checked": len(rows), "updated": updated}

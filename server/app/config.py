@@ -33,6 +33,10 @@ class Settings(BaseSettings):
     ytm_cache_ttl_seconds: int = Field(default=14400, alias="YTM_CACHE_TTL_SECONDS")
     log_level: str = Field(default="INFO", alias="LOG_LEVEL")
 
+    tunnel_metrics_url: str | None = Field(default=None, alias="TUNNEL_METRICS_URL")
+    cf_discovery_url: str | None = Field(default=None, alias="CF_DISCOVERY_URL")
+    cf_discovery_secret: str | None = Field(default=None, alias="CF_DISCOVERY_SECRET")
+
     @property
     def db_path(self) -> Path:
         return self.config_dir / "kuro.db"

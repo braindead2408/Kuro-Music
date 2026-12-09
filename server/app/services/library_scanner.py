@@ -10,10 +10,10 @@ from typing import Any
 
 from mutagen import File as MutagenFile
 from mutagen.flac import FLAC, Picture
-from mutagen.id3 import ID3
-from mutagen.mp4 import MP4
+from mutagen.id3 import APIC, ID3
+from mutagen.mp4 import MP4, MP4Cover
 from mutagen.oggopus import OggOpus
-from PIL import Image
+from PIL import Image, ImageChops
 from watchdog.events import FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
 
@@ -158,29 +158,93 @@ def _extract_cover_bytes(audio: Any, file_path: Path) -> bytes | None:
     return None
 
 
+def _trim_dark_letterbox(rgb: Image.Image) -> Image.Image:
+    """Remove black letterbox bars from rectangular thumbnails without cropping square art."""
+    w, h = rgb.size
+    if w <= 0 or h <= 0 or abs(w - h) <= 4:
+        return rgb
+    bg = Image.new("RGB", (w, h), (0, 0, 0))
+    diff = ImageChops.difference(rgb, bg).convert("L")
+    # Threshold near-black bars (<= 16)
+    mask = diff.point(lambda p: 255 if p > 16 else 0)
+    bbox = mask.getbbox()
+    if not bbox:
+        return rgb
+    bw = bbox[2] - bbox[0]
+    bh = bbox[3] - bbox[1]
+    if bw >= w * 0.5 and bh >= h * 0.5:
+        return rgb.crop(bbox)
+    return rgb
+
+
 def _save_webp_cover(raw_bytes: bytes, covers_dir: Path) -> str | None:
     cover_hash = hashlib.sha256(raw_bytes).hexdigest()[:20]
     full_path = covers_dir / f"{cover_hash}.webp"
     thumb_path = covers_dir / f"{cover_hash}_sm.webp"
     if full_path.exists() and thumb_path.exists():
-        return cover_hash
+        # Upgrade legacy <=640px cached covers automatically if source allows higher res
+        try:
+            with Image.open(full_path) as existing:
+                if max(existing.size) >= 1000:
+                    return cover_hash
+        except Exception:
+            return cover_hash
 
     try:
         covers_dir.mkdir(parents=True, exist_ok=True)
         with Image.open(io.BytesIO(raw_bytes)) as img:
-            rgb = img.convert("RGB")
-            if not full_path.exists():
-                full_img = rgb.copy()
-                full_img.thumbnail((640, 640), Image.Resampling.LANCZOS)
-                full_img.save(full_path, format="WEBP", quality=85, method=4)
-            if not thumb_path.exists():
-                thumb_img = rgb.copy()
-                thumb_img.thumbnail((160, 160), Image.Resampling.LANCZOS)
-                thumb_img.save(thumb_path, format="WEBP", quality=80, method=4)
+            rgb = _trim_dark_letterbox(img.convert("RGB"))
+            full_img = rgb.copy()
+            full_img.thumbnail((1200, 1200), Image.Resampling.LANCZOS)
+            full_img.save(full_path, format="WEBP", quality=92, method=4)
+
+            thumb_img = rgb.copy()
+            thumb_img.thumbnail((320, 320), Image.Resampling.LANCZOS)
+            thumb_img.save(thumb_path, format="WEBP", quality=88, method=4)
         return cover_hash
     except Exception as exc:
         logger.debug("Failed to process WebP cover art: %s", exc)
         return None
+
+
+def embed_cover_into_file(file_path: Path, cover_bytes: bytes) -> bool:
+    """Embed JPEG/PNG/WebP artwork into an audio file's metadata tags."""
+    try:
+        with Image.open(io.BytesIO(cover_bytes)) as img:
+            buf = io.BytesIO()
+            img.convert("RGB").save(buf, format="JPEG", quality=92)
+            jpeg_bytes = buf.getvalue()
+    except Exception:
+        return False
+
+    ext = file_path.suffix.lower()
+    try:
+        if ext in {".m4a", ".mp4"}:
+            audio = MP4(file_path)
+            if audio.tags is None:
+                audio.add_tags()
+            audio.tags["covr"] = [MP4Cover(jpeg_bytes, imageformat=MP4Cover.FORMAT_JPEG)]
+            audio.save()
+            return True
+        if ext == ".mp3":
+            audio = ID3(file_path)
+            audio.delall("APIC")
+            audio.add(APIC(encoding=3, mime="image/jpeg", type=3, desc="Cover", data=jpeg_bytes))
+            audio.save()
+            return True
+        if ext == ".flac":
+            audio = FLAC(file_path)
+            pic = Picture()
+            pic.type = 3
+            pic.mime = "image/jpeg"
+            pic.data = jpeg_bytes
+            audio.clear_pictures()
+            audio.add_picture(pic)
+            audio.save()
+            return True
+    except Exception as exc:
+        logger.debug("Failed to embed cover into %s: %s", file_path, exc)
+    return False
 
 
 def extract_audio_metadata(file_path: Path, music_dir: Path, covers_dir: Path) -> dict[str, Any]:
@@ -352,6 +416,47 @@ class LibraryScanner:
         async with self._lock:
             await self.db.conn.execute("DELETE FROM tracks WHERE file_path = ?", (rel_path,))
             await self.db.conn.commit()
+
+    async def update_track_cover(
+        self, track_id: str, cover_bytes: bytes, embed_in_file: bool = True
+    ) -> str | None:
+        async with self._lock:
+            async with self.db.conn.execute(
+                "SELECT file_path FROM tracks WHERE id = ?", (track_id,)
+            ) as cur:
+                row = await cur.fetchone()
+            if row is None:
+                return None
+
+            full_path = (self.settings.music_dir / row["file_path"]).resolve()
+            if embed_in_file and full_path.is_file():
+                await asyncio.to_thread(embed_cover_into_file, full_path, cover_bytes)
+
+            cover_hash = await asyncio.to_thread(
+                _save_webp_cover, cover_bytes, self.settings.covers_dir
+            )
+            if not cover_hash:
+                return None
+
+            now_iso = utc_iso()
+            size = full_path.stat().st_size if full_path.is_file() else None
+            mtime = full_path.stat().st_mtime_ns if full_path.is_file() else None
+            if size is not None and mtime is not None:
+                await self.db.conn.execute(
+                    """
+                    UPDATE tracks
+                    SET cover_hash = ?, file_size = ?, mtime_ns = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (cover_hash, size, mtime, now_iso, track_id),
+                )
+            else:
+                await self.db.conn.execute(
+                    "UPDATE tracks SET cover_hash = ?, updated_at = ? WHERE id = ?",
+                    (cover_hash, now_iso, track_id),
+                )
+            await self.db.conn.commit()
+            return cover_hash
 
     async def scan_all(self) -> dict[str, int]:
         """Incremental scan of MUSIC_DIR: adds/updates changed files and prunes deleted ones."""

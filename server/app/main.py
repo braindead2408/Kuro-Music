@@ -16,6 +16,7 @@ from .routers import auth, gui, health, jam, library, me, stream, user_ytm, ytm
 from .services.jam_service import JamManager
 from .services.library_scanner import LibraryScanner
 from .services.log_buffer import install_log_buffer
+from .services.tunnel_sync import TunnelSyncService
 from .services.ytm_service import YTMusicService
 
 
@@ -46,23 +47,27 @@ async def lifespan(app: FastAPI):
     scanner = LibraryScanner(db=db, settings=settings)
     ytm_service = YTMusicService(db=db, settings=settings, scanner=scanner)
     jam_manager = JamManager()
+    tunnel_sync = TunnelSyncService(settings=settings)
 
     app.state.db = db
     app.state.scanner = scanner
     app.state.ytm = ytm_service
     app.state.jam = jam_manager
+    app.state.tunnel_sync = tunnel_sync
 
     # Run initial scan in background so startup/healthcheck responds immediately
     loop = asyncio.get_running_loop()
     scan_task = asyncio.create_task(scanner.scan_all(), name="kuro-initial-scan")
     scanner.start_watcher(loop)
     await ytm_service.start()
+    await tunnel_sync.start()
 
     try:
         yield
     finally:
         scan_task.cancel()
         scanner.stop_watcher()
+        await tunnel_sync.close()
         await ytm_service.close()
         await db.close()
 

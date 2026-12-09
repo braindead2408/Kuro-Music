@@ -1,7 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
-import type { AmbientPalette } from "../theme/tokens";
+import type { AmbientPalette, AppThemeId } from "../theme/tokens";
 import type {
   DownloadedTrackRecord,
   JamRoomState,
@@ -21,6 +21,9 @@ interface AppState {
   crossfadeEnabled: boolean;
   crossfadeSeconds: number;
 
+  themeId: AppThemeId;
+  dynamicAlbumGlow: boolean;
+
   ytmConnected: boolean;
   ytmAccountLabel: string | null;
 
@@ -38,6 +41,7 @@ interface AppState {
   upsertProfile: (profile: ServerProfile) => void;
   setActiveProfile: (profileId: string | null) => void;
   updateActiveTokens: (accessToken: string, refreshToken: string) => void;
+  updateActiveUrl: (url: string) => void;
   removeProfile: (profileId: string) => void;
 
   // Settings & YTM auth actions
@@ -45,6 +49,8 @@ interface AppState {
   setCellularQuality: (q: QualityPreset) => void;
   setOfflineOnlyMode: (enabled: boolean) => void;
   setCrossfade: (enabled: boolean, seconds: number) => void;
+  setThemeId: (themeId: AppThemeId) => void;
+  setDynamicAlbumGlow: (enabled: boolean) => void;
   setYtmAuthState: (connected: boolean, label?: string | null) => void;
 
   // Offline download actions
@@ -72,6 +78,9 @@ export const useAppStore = create<AppState>()(
 
       crossfadeEnabled: true,
       crossfadeSeconds: 4,
+
+      themeId: "obsidian",
+      dynamicAlbumGlow: true,
 
       ytmConnected: false,
       ytmAccountLabel: null,
@@ -108,6 +117,18 @@ export const useAppStore = create<AppState>()(
           };
         }),
 
+      updateActiveUrl: (url) =>
+        set((state) => {
+          if (!state.activeProfileId) return state;
+          return {
+            profiles: state.profiles.map((p) =>
+              p.id === state.activeProfileId
+                ? { ...p, url, lastConnectedAt: new Date().toISOString() }
+                : p
+            ),
+          };
+        }),
+
       removeProfile: (profileId) =>
         set((state) => {
           const remaining = state.profiles.filter((p) => p.id !== profileId);
@@ -124,6 +145,8 @@ export const useAppStore = create<AppState>()(
           crossfadeEnabled,
           crossfadeSeconds: Math.min(12, Math.max(1, Math.round(seconds))),
         }),
+      setThemeId: (themeId) => set({ themeId }),
+      setDynamicAlbumGlow: (dynamicAlbumGlow) => set({ dynamicAlbumGlow }),
       setYtmAuthState: (ytmConnected, ytmAccountLabel = null) =>
         set({ ytmConnected, ytmAccountLabel }),
 
@@ -169,6 +192,8 @@ export const useAppStore = create<AppState>()(
         offlineOnlyMode: state.offlineOnlyMode,
         crossfadeEnabled: state.crossfadeEnabled,
         crossfadeSeconds: state.crossfadeSeconds,
+        themeId: state.themeId,
+        dynamicAlbumGlow: state.dynamicAlbumGlow,
         ytmConnected: state.ytmConnected,
         ytmAccountLabel: state.ytmAccountLabel,
         downloads: state.downloads,

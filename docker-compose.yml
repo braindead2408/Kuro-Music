@@ -22,6 +22,9 @@ services:
       YTM_CACHE_MAX_SIZE: ${YTM_CACHE_MAX_SIZE:-256}
       YTM_CACHE_TTL_SECONDS: ${YTM_CACHE_TTL_SECONDS:-14400}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      TUNNEL_METRICS_URL: ${TUNNEL_METRICS_URL:-http://kuro-tunnel:20241/quicktunnel}
+      CF_DISCOVERY_URL: ${CF_DISCOVERY_URL:-}
+      CF_DISCOVERY_SECRET: ${CF_DISCOVERY_SECRET:-}
     volumes:
       - ${HOST_MUSIC_DIR:-./data/music}:/music
       - ${HOST_CONFIG_DIR:-./data/config}:/config
@@ -32,3 +35,12 @@ services:
       timeout: 10s
       retries: 3
       start_period: 15s
+
+  kuro-tunnel:
+    image: cloudflare/cloudflared:latest
+    container_name: kuro-music-tunnel
+    restart: unless-stopped
+    command: tunnel --no-autoupdate --metrics 0.0.0.0:20241 --url http://kuro-server:${PORT:-2000}
+    depends_on:
+      kuro-server:
+        condition: service_healthy

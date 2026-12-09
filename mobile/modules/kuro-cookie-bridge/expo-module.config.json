@@ -1,0 +1,9 @@
+{
+  "platforms": ["android", "ios"],
+  "android": {
+    "modules": ["expo.modules.kurocookiebridge.KuroCookieBridgeModule"]
+  },
+  "ios": {
+    "modules": ["KuroCookieBridgeModule"]
+  }
+}

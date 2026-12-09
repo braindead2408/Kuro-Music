@@ -11,11 +11,12 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { CheckCircle2, Disc3, Plus, Server, Trash2, Wifi } from "lucide-react-native";
+import { CheckCircle2, Plus, Server, Trash2, Wifi } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { kuroApi, normalizeServerUrl } from "../api/client";
+import { kuroApi, normalizeServerUrl, resolveServerEndpoint } from "../api/client";
+import { KuroLogo } from "../components/KuroLogo";
 import { useAppStore } from "../store/useAppStore";
-import { theme } from "../theme/tokens";
+import { theme, useTheme } from "../theme/tokens";
 import type { HealthStatusDTO, ServerProfile } from "../types/music";
 
 interface ConnectScreenProps {
@@ -24,6 +25,7 @@ interface ConnectScreenProps {
 
 export const ConnectScreen: React.FC<ConnectScreenProps> = ({ onDone }) => {
   const insets = useSafeAreaInsets();
+  const activeTheme = useTheme();
   const profiles = useAppStore((s) => s.profiles);
   const activeProfileId = useAppStore((s) => s.activeProfileId);
   const upsertProfile = useAppStore((s) => s.upsertProfile);
@@ -31,7 +33,7 @@ export const ConnectScreen: React.FC<ConnectScreenProps> = ({ onDone }) => {
   const removeProfile = useAppStore((s) => s.removeProfile);
 
   const [serverName, setServerName] = useState("Home Server");
-  const [serverUrl, setServerUrl] = useState("http://100.64.0.1:2000");
+  const [serverUrl, setServerUrl] = useState("https://kuro-music.brainsniper2408.workers.dev");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [inviteCode, setInviteCode] = useState("");
@@ -47,14 +49,18 @@ export const ConnectScreen: React.FC<ConnectScreenProps> = ({ onDone }) => {
     setHealthError(null);
     setHealth(null);
     try {
-      const res = await kuroApi.checkHealth(serverUrl);
+      const resolved = await resolveServerEndpoint(serverUrl);
+      const res = await kuroApi.checkHealth(resolved.url);
       setHealth(res);
       if (res.setup_required) {
         setMode("register");
       }
     } catch (err) {
+      const axiosErr = err as { response?: { data?: { error?: string; detail?: string } }; message?: string };
       setHealthError(
-        err instanceof Error ? err.message : "Could not reach server. Check URL and firewall."
+        axiosErr?.response?.data?.error ??
+          axiosErr?.response?.data?.detail ??
+          (err instanceof Error ? err.message : "Could not reach server. Check URL and firewall.")
       );
     } finally {
       setTesting(false);
@@ -62,23 +68,26 @@ export const ConnectScreen: React.FC<ConnectScreenProps> = ({ onDone }) => {
   };
 
   const handleAuthenticate = async () => {
-    const cleanUrl = normalizeServerUrl(serverUrl);
-    if (!cleanUrl || !username.trim() || !password) {
+    const rawClean = normalizeServerUrl(serverUrl);
+    if (!rawClean || !username.trim() || !password) {
       Alert.alert("Missing Fields", "Enter server URL, username, and password.");
       return;
     }
 
     setSubmitting(true);
     try {
+      const resolved = await resolveServerEndpoint(rawClean);
       const tokens =
         mode === "login"
-          ? await kuroApi.login(cleanUrl, username.trim(), password)
-          : await kuroApi.register(cleanUrl, username.trim(), password, inviteCode);
+          ? await kuroApi.login(resolved.url, username.trim(), password)
+          : await kuroApi.register(resolved.url, username.trim(), password, inviteCode);
 
+      const profileKey = resolved.discoveryUrl ?? resolved.url;
       const profile: ServerProfile = {
-        id: `${cleanUrl}::${tokens.user.id}`,
-        name: serverName.trim() || cleanUrl.replace(/^https?:\/\//, ""),
-        url: cleanUrl,
+        id: `${profileKey}::${tokens.user.id}`,
+        name: serverName.trim() || profileKey.replace(/^https?:\/\//, ""),
+        url: resolved.url,
+        discoveryUrl: resolved.discoveryUrl,
         username: tokens.user.username,
         accessToken: tokens.access_token,
         refreshToken: tokens.refresh_token,
@@ -102,7 +111,7 @@ export const ConnectScreen: React.FC<ConnectScreenProps> = ({ onDone }) => {
 
   return (
     <KeyboardAvoidingView
-      style={styles.root}
+      style={[styles.root, { backgroundColor: activeTheme.colors.bg.base }]}
       behavior={Platform.OS === "ios" ? "padding" : undefined}
     >
       <ScrollView
@@ -113,9 +122,7 @@ export const ConnectScreen: React.FC<ConnectScreenProps> = ({ onDone }) => {
         keyboardShouldPersistTaps="handled"
       >
         <View style={styles.brandRow}>
-          <View style={styles.logoCircle}>
-            <Disc3 size={28} color={theme.colors.accent.default} />
-          </View>
+          <KuroLogo size={54} />
           <View>
             <Text style={styles.brandTitle}>Kuro Music</Text>
             <Text style={styles.brandSub}>Self-hosted hi-res & YT Music streaming</Text>
@@ -297,16 +304,6 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 14,
-  },
-  logoCircle: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-    backgroundColor: "rgba(139, 92, 246, 0.16)",
-    borderWidth: 1,
-    borderColor: "rgba(139, 92, 246, 0.35)",
-    alignItems: "center",
-    justifyContent: "center",
   },
   brandTitle: {
     color: theme.colors.text.primary,

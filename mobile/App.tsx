@@ -16,10 +16,11 @@ import { LibraryScreen } from "./src/screens/LibraryScreen";
 import { SearchScreen } from "./src/screens/SearchScreen";
 import { SettingsScreen } from "./src/screens/SettingsScreen";
 import { YTMusicScreen } from "./src/screens/YTMusicScreen";
+import { refreshDiscoveryUrl } from "./src/api/client";
 import { audioPlayer } from "./src/services/audioPlayer";
 import { checkAndFetchOtaUpdate } from "./src/services/otaUpdates";
 import { useAppStore } from "./src/store/useAppStore";
-import { theme } from "./src/theme/tokens";
+import { theme, useTheme } from "./src/theme/tokens";
 import type { UnifiedTrack } from "./src/types/music";
 
 const Tab = createBottomTabNavigator();
@@ -37,6 +38,7 @@ const KuroNavTheme = {
 };
 
 const MainShell: React.FC<{ onOpenConnect: () => void }> = ({ onOpenConnect }) => {
+  const activeTheme = useTheme();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [jamOpen, setJamOpen] = useState(false);
 
@@ -63,12 +65,12 @@ const MainShell: React.FC<{ onOpenConnect: () => void }> = ({ onOpenConnect }) =
   }, []);
 
   return (
-    <View style={{ flex: 1, backgroundColor: theme.colors.bg.base }}>
+    <View style={{ flex: 1, backgroundColor: activeTheme.colors.bg.base }}>
       <Tab.Navigator
         tabBar={(props) => <GlassTabBar {...props} />}
         screenOptions={{
           headerShown: false,
-          sceneStyle: { backgroundColor: theme.colors.bg.base },
+          sceneStyle: { backgroundColor: activeTheme.colors.bg.base },
         }}
       >
         <Tab.Screen name="Home" options={{ tabBarLabel: "Home" }}>
@@ -126,6 +128,7 @@ const MainShell: React.FC<{ onOpenConnect: () => void }> = ({ onOpenConnect }) =
 };
 
 export default function App() {
+  const activeTheme = useTheme();
   const activeProfileId = useAppStore((s) => s.activeProfileId);
   const offlineOnlyMode = useAppStore((s) => s.offlineOnlyMode);
   const [showConnectModal, setShowConnectModal] = useState(false);
@@ -136,11 +139,28 @@ export default function App() {
 
   const needsOnboarding = !activeProfileId && !offlineOnlyMode;
 
+  useEffect(() => {
+    if (activeProfileId && !offlineOnlyMode) {
+      refreshDiscoveryUrl().catch(() => {});
+    }
+  }, [activeProfileId, offlineOnlyMode]);
+
+  const navTheme = {
+    ...KuroNavTheme,
+    colors: {
+      ...KuroNavTheme.colors,
+      background: activeTheme.colors.bg.base,
+      card: activeTheme.colors.bg.elevated,
+      border: activeTheme.colors.glass.borderSubtle,
+      primary: activeTheme.colors.accent.default,
+    },
+  };
+
   return (
-    <GestureHandlerRootView style={{ flex: 1, backgroundColor: theme.colors.bg.base }}>
+    <GestureHandlerRootView style={{ flex: 1, backgroundColor: activeTheme.colors.bg.base }}>
       <SafeAreaProvider>
         <StatusBar style="light" />
-        <NavigationContainer theme={KuroNavTheme}>
+        <NavigationContainer theme={navTheme}>
           {needsOnboarding || showConnectModal ? (
             <ConnectScreen onDone={() => setShowConnectModal(false)} />
           ) : (

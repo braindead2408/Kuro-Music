@@ -5,8 +5,14 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "scheme": "kuromusic",
+    "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
     "backgroundColor": "#09090B",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#09090B"
+    },
     "newArchEnabled": false,
     "runtimeVersion": {
       "policy": "appVersion"
@@ -32,6 +38,7 @@
     "android": {
       "package": "app.kuromusic.mobile",
       "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#09090B"
       },
       "permissions": [
@@ -53,10 +60,19 @@
       ],
       "expo-asset"
     ],
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/e763b402-5647-40cd-adb3-401a9f93099e"
+    },
     "extra": {
       "eas": {
         "projectId": "e763b402-5647-40cd-adb3-401a9f93099e"
       }
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
     },
     "owner": "braindead2408"
   }

@@ -1,0 +1,6 @@
+{
+  "name": "kuro-cookie-bridge",
+  "version": "1.0.0",
+  "description": "Reads native WebView cookies (including HttpOnly) for YouTube Music sync",
+  "main": "index.ts"
+}

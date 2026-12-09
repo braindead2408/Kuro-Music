@@ -1,7 +1,7 @@
 import React from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 import { Image } from "expo-image";
-import { CheckCircle2, Download, Music2 } from "lucide-react-native";
+import { CheckCircle2, Download, MoreVertical, Music2 } from "lucide-react-native";
 import { useAppStore } from "../store/useAppStore";
 import { formatDuration, theme } from "../theme/tokens";
 import type { UnifiedTrack } from "../types/music";
@@ -11,6 +11,7 @@ interface TrackRowProps {
   isActive?: boolean;
   onPress: () => void;
   onDownloadPress?: () => void;
+  onManagePress?: () => void;
   onLongPress?: () => void;
 }
 
@@ -19,6 +20,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   isActive = false,
   onPress,
   onDownloadPress,
+  onManagePress,
   onLongPress,
 }) => {
   const isDownloaded = useAppStore((s) => Boolean(s.downloads[track.key]));
@@ -27,7 +29,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   return (
     <Pressable
       onPress={onPress}
-      onLongPress={onLongPress}
+      onLongPress={onLongPress ?? onManagePress}
       style={({ pressed }) => [
         styles.row,
         isActive && styles.activeRow,
@@ -39,7 +41,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
           <Image
             source={{ uri: track.coverThumbUrl ?? track.coverUrl ?? undefined }}
             style={styles.cover}
-            contentFit="cover"
+            contentFit="contain"
             transition={150}
           />
         ) : (
@@ -79,7 +81,11 @@ export const TrackRow: React.FC<TrackRowProps> = ({
           <Pressable
             onPress={(e) => {
               e.stopPropagation();
-              onDownloadPress();
+              if (isDownloaded && onManagePress) {
+                onManagePress();
+              } else {
+                onDownloadPress();
+              }
             }}
             hitSlop={10}
             style={styles.actionBtn}
@@ -91,6 +97,18 @@ export const TrackRow: React.FC<TrackRowProps> = ({
             ) : (
               <Download size={17} color={theme.colors.text.secondary} />
             )}
+          </Pressable>
+        )}
+        {onManagePress && (
+          <Pressable
+            onPress={(e) => {
+              e.stopPropagation();
+              onManagePress();
+            }}
+            hitSlop={10}
+            style={styles.actionBtn}
+          >
+            <MoreVertical size={17} color={theme.colors.text.muted} />
           </Pressable>
         )}
       </View>

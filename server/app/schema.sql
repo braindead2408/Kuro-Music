@@ -53,6 +53,13 @@ CREATE TABLE IF NOT EXISTS tracks (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS user_removed_tracks (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    removed_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, track_id)
+);
+
 CREATE TABLE IF NOT EXISTS user_ytm_auth (
     user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
     encrypted_auth_json TEXT NOT NULL,

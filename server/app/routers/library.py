@@ -7,7 +7,7 @@ from fastapi.responses import FileResponse
 
 from ..config import Settings, get_settings
 from ..models import TrackOut, UserOut
-from ..security import get_current_user, get_db, require_admin
+from ..security import get_current_user, get_db, require_admin, utc_iso
 from ..services.library_scanner import row_to_track_out
 
 router = APIRouter(prefix="/api/library", tags=["library"])
@@ -25,8 +25,8 @@ async def list_tracks(
     _user: UserOut = Depends(get_current_user),
 ) -> list[TrackOut]:
     db = get_db(request)
-    clauses: list[str] = []
-    params: list[object] = []
+    clauses: list[str] = ["id NOT IN (SELECT track_id FROM user_removed_tracks WHERE user_id = ?)"]
+    params: list[object] = [_user.id]
 
     if q:
         like = f"%{q.strip()}%"
@@ -112,11 +112,12 @@ async def list_albums(
                MAX(year) AS year,
                MAX(cover_hash) AS cover_hash
         FROM tracks
+        WHERE id NOT IN (SELECT track_id FROM user_removed_tracks WHERE user_id = ?)
         GROUP BY album, COALESCE(album_artist, artist)
         ORDER BY MAX(created_at) DESC
         LIMIT ? OFFSET ?
         """,
-        (limit, offset),
+        (_user.id, limit, offset),
     ) as cur:
         rows = await cur.fetchall()
 
@@ -149,11 +150,12 @@ async def list_artists(
                COUNT(DISTINCT album) AS album_count,
                MAX(cover_hash) AS cover_hash
         FROM tracks
+        WHERE id NOT IN (SELECT track_id FROM user_removed_tracks WHERE user_id = ?)
         GROUP BY artist
         ORDER BY artist COLLATE NOCASE ASC
         LIMIT ? OFFSET ?
         """,
-        (limit, offset),
+        (_user.id, limit, offset),
     ) as cur:
         rows = await cur.fetchall()
 
@@ -196,3 +198,142 @@ async def trigger_scan(
 ) -> dict[str, int]:
     scanner = request.app.state.scanner
     return await scanner.scan_all()
+
+
+@router.post("/tracks/{track_id}/hd-cover", response_model=TrackOut)
+async def refresh_track_hd_cover(
+    track_id: str,
+    request: Request,
+    _user: UserOut = Depends(get_current_user),
+) -> TrackOut:
+    ytm = request.app.state.ytm
+    await ytm.refresh_track_hd_cover(track_id)
+    db = get_db(request)
+    async with db.conn.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)) as cur:
+        row = await cur.fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Track not found")
+    return row_to_track_out(row)
+
+
+@router.post("/refresh-hd-covers")
+async def refresh_all_hd_covers(
+    request: Request,
+    _admin: UserOut = Depends(require_admin),
+) -> dict[str, int]:
+    ytm = request.app.state.ytm
+    return await ytm.refresh_all_hd_covers()
+
+
+@router.delete("/tracks/{track_id}")
+async def remove_track_for_account(
+    track_id: str,
+    request: Request,
+    user: UserOut = Depends(get_current_user),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, object]:
+    db = get_db(request)
+    async with db.conn.execute(
+        "SELECT id, file_path, cover_hash, source FROM tracks WHERE id = ?",
+        (track_id,),
+    ) as cur:
+        row = await cur.fetchone()
+
+    if row is None:
+        raise HTTPException(status_code=404, detail="Track not found")
+
+    is_admin = user.role == "admin"
+    async with db.conn.execute(
+        "SELECT 1 FROM download_jobs WHERE track_id = ? AND user_id = ? LIMIT 1",
+        (track_id, user.id),
+    ) as cur:
+        saved_by_user = await cur.fetchone() is not None
+
+    async with db.conn.execute(
+        """
+        SELECT 1 FROM favorites WHERE track_id = ? AND user_id != ?
+        UNION ALL
+        SELECT 1 FROM download_jobs WHERE track_id = ? AND user_id != ?
+        UNION ALL
+        SELECT 1 FROM playlist_items pi
+        JOIN playlists p ON p.id = pi.playlist_id
+        WHERE pi.track_id = ? AND p.user_id != ?
+        LIMIT 1
+        """,
+        (track_id, user.id, track_id, user.id, track_id, user.id),
+    ) as cur:
+        used_by_others = await cur.fetchone() is not None
+
+    can_delete_file = is_admin or (saved_by_user and not used_by_others)
+
+    async with db.transaction() as conn:
+        await conn.execute(
+            "DELETE FROM favorites WHERE user_id = ? AND track_id = ?",
+            (user.id, track_id),
+        )
+        await conn.execute(
+            "DELETE FROM play_history WHERE user_id = ? AND track_id = ?",
+            (user.id, track_id),
+        )
+        await conn.execute(
+            """
+            DELETE FROM playlist_items
+            WHERE track_id = ? AND playlist_id IN (SELECT id FROM playlists WHERE user_id = ?)
+            """,
+            (track_id, user.id),
+        )
+        await conn.execute(
+            "DELETE FROM download_jobs WHERE user_id = ? AND track_id = ?",
+            (user.id, track_id),
+        )
+
+        if can_delete_file:
+            await conn.execute("DELETE FROM tracks WHERE id = ?", (track_id,))
+        else:
+            await conn.execute(
+                """
+                INSERT INTO user_removed_tracks (user_id, track_id, removed_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(user_id, track_id) DO NOTHING
+                """,
+                (user.id, track_id, utc_iso()),
+            )
+
+    file_deleted = False
+    if can_delete_file:
+        music_root = settings.music_dir.resolve()
+        full_path = (settings.music_dir / row["file_path"]).resolve()
+        if str(full_path).startswith(str(music_root)) and full_path.is_file():
+            try:
+                full_path.unlink()
+                file_deleted = True
+            except OSError:
+                pass
+            lrc_path = full_path.with_suffix(".lrc")
+            if lrc_path.is_file():
+                try:
+                    lrc_path.unlink()
+                except OSError:
+                    pass
+
+        cover_hash = row["cover_hash"]
+        if cover_hash:
+            async with db.conn.execute(
+                "SELECT 1 FROM tracks WHERE cover_hash = ? LIMIT 1",
+                (cover_hash,),
+            ) as cur:
+                still_used = await cur.fetchone() is not None
+            if not still_used:
+                for suffix in (f"{cover_hash}.webp", f"{cover_hash}_sm.webp"):
+                    cov = settings.covers_dir / suffix
+                    if cov.is_file():
+                        try:
+                            cov.unlink()
+                        except OSError:
+                            pass
+
+    return {
+        "status": "deleted_from_server" if can_delete_file else "removed_for_account",
+        "track_id": track_id,
+        "file_deleted": file_deleted,
+    }

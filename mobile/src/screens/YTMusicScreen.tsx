@@ -2,12 +2,10 @@ import React, { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
-  Modal,
   Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
-  Switch,
   Text,
   View,
 } from "react-native";
@@ -18,17 +16,16 @@ import {
   Link2,
   Music2,
   Play,
-  RefreshCw,
-  Trash2,
-  X,
 } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { kuroApi, mapYTMTrackToUnified } from "../api/client";
+import { PlaylistLinkCard } from "../components/PlaylistLinkCard";
 import { TrackRow } from "../components/TrackRow";
+import { YTMPlaylistModal } from "../components/YTMPlaylistModal";
 import { audioPlayer } from "../services/audioPlayer";
 import { offlineManager } from "../services/offlineManager";
 import { useAppStore } from "../store/useAppStore";
-import { theme } from "../theme/tokens";
+import { theme, useTheme } from "../theme/tokens";
 import type {
   UnifiedTrack,
   YTMHomeHubDTO,
@@ -42,6 +39,7 @@ const DEFAULT_MOOD_PILLS = ["Chill", "Workout", "Focus", "Late Night"];
 
 export const YTMusicScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
+  const activeTheme = useTheme();
   const currentTrack = useAppStore((s) => s.currentTrack);
   const ytmConnected = useAppStore((s) => s.ytmConnected);
   const setYtmAuthState = useAppStore((s) => s.setYtmAuthState);
@@ -57,7 +55,7 @@ export const YTMusicScreen: React.FC = () => {
   // Playlist detail sheet state
   const [activePlaylist, setActivePlaylist] = useState<YTMPlaylistDetailDTO | null>(null);
   const [playlistLoading, setPlaylistLoading] = useState(false);
-  const [mirrorSaving, setMirrorSaving] = useState(false);
+  const [autoDownloadPlaylist, setAutoDownloadPlaylist] = useState(false);
 
   const loadHub = useCallback(async () => {
     setLoading(true);
@@ -118,6 +116,7 @@ export const YTMusicScreen: React.FC = () => {
   };
 
   const openPlaylist = async (playlistId: string) => {
+    setAutoDownloadPlaylist(false);
     setPlaylistLoading(true);
     try {
       const detail = await kuroApi.getYtmPlaylistDetail(playlistId);
@@ -126,29 +125,6 @@ export const YTMusicScreen: React.FC = () => {
       Alert.alert("Error", "Could not load YouTube Music playlist.");
     } finally {
       setPlaylistLoading(false);
-    }
-  };
-
-  const handleToggleMirror = async (enabled: boolean) => {
-    if (!activePlaylist || mirrorSaving) return;
-    setMirrorSaving(true);
-    try {
-      const res = await kuroApi.toggleYtmPlaylistMirror(
-        activePlaylist.playlist_id,
-        enabled,
-        activePlaylist.title
-      );
-      setActivePlaylist({ ...activePlaylist, auto_mirror: res.auto_mirror });
-      if (enabled) {
-        Alert.alert(
-          "Auto-Mirror Enabled",
-          `Syncing ${res.queued_tracks} new tracks with cover art & lyrics to your server.`
-        );
-      }
-    } catch {
-      Alert.alert("Mirror Failed", "Could not update playlist mirror setting.");
-    } finally {
-      setMirrorSaving(false);
     }
   };
 
@@ -164,7 +140,7 @@ export const YTMusicScreen: React.FC = () => {
       : DEFAULT_MOOD_PILLS;
 
   return (
-    <View style={styles.root}>
+    <View style={[styles.root, { backgroundColor: activeTheme.colors.bg.base }]}>
       <ScrollView
         contentContainerStyle={{
           paddingTop: insets.top + 14,
@@ -194,6 +170,14 @@ export const YTMusicScreen: React.FC = () => {
             </Text>
           </Pressable>
         </View>
+
+        {/* Playlist URL -> Load or Download All */}
+        <PlaylistLinkCard
+          onPlaylistLoaded={(detail, autoDownload) => {
+            setAutoDownloadPlaylist(autoDownload);
+            setActivePlaylist(detail);
+          }}
+        />
 
         {/* Mood & Genre Pills */}
         <ScrollView
@@ -383,92 +367,17 @@ export const YTMusicScreen: React.FC = () => {
         })}
       </ScrollView>
 
-      {/* YTM Playlist Detail + Auto-Mirror to Server Modal */}
-      <Modal
+      <YTMPlaylistModal
         visible={Boolean(activePlaylist) || playlistLoading}
-        animationType="slide"
-        transparent
-        onRequestClose={() => setActivePlaylist(null)}
-      >
-        <View style={styles.modalBackdrop}>
-          <View style={[styles.modalSheet, { paddingBottom: insets.bottom + 18 }]}>
-            <View style={styles.modalHeader}>
-              <Text numberOfLines={1} style={styles.modalTitle}>
-                {activePlaylist?.title ?? "Loading Playlist..."}
-              </Text>
-              <Pressable onPress={() => setActivePlaylist(null)} hitSlop={10}>
-                <X size={22} color={theme.colors.text.primary} />
-              </Pressable>
-            </View>
-
-            {playlistLoading || !activePlaylist ? (
-              <ActivityIndicator color={theme.colors.accent.default} style={{ marginVertical: 40 }} />
-            ) : (
-              <>
-                <View style={styles.mirrorCard}>
-                  <View style={{ flex: 1 }}>
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                      <RefreshCw size={15} color={theme.colors.accent.default} />
-                      <Text style={styles.mirrorTitle}>Auto-Mirror to Server</Text>
-                    </View>
-                    <Text style={styles.mirrorSub}>
-                      Automatically download tracks, cover art &amp; synced lyrics via yt-dlp
-                    </Text>
-                  </View>
-                  <Switch
-                    value={activePlaylist.auto_mirror}
-                    onValueChange={handleToggleMirror}
-                    disabled={mirrorSaving}
-                    trackColor={{ false: "#27272A", true: theme.colors.accent.default }}
-                    thumbColor="#FAFAFA"
-                  />
-                </View>
-
-                <ScrollView style={{ maxHeight: 420 }}>
-                  {activePlaylist.tracks.map((dto, idx) => {
-                    const unified = mapYTMTrackToUnified(dto);
-                    const queue = activePlaylist.tracks.map(mapYTMTrackToUnified);
-                    return (
-                      <View key={`${unified.key}-${idx}`} style={{ flexDirection: "row", alignItems: "center" }}>
-                        <View style={{ flex: 1 }}>
-                          <TrackRow
-                            track={unified}
-                            isActive={currentTrack?.key === unified.key}
-                            onPress={() => audioPlayer.playQueue(queue, idx)}
-                            onDownloadPress={() => offlineManager.downloadTrack(unified)}
-                          />
-                        </View>
-                        {ytmConnected && unified.ytmVideoId && (
-                          <Pressable
-                            onPress={async () => {
-                              try {
-                                await kuroApi.removeYtmPlaylistItems(
-                                  activePlaylist.playlist_id,
-                                  [unified.ytmVideoId!]
-                                );
-                                setActivePlaylist({
-                                  ...activePlaylist,
-                                  tracks: activePlaylist.tracks.filter((_, i) => i !== idx),
-                                });
-                              } catch {
-                                Alert.alert("Error", "Could not remove track from YT Music playlist.");
-                              }
-                            }}
-                            hitSlop={8}
-                            style={{ paddingHorizontal: 6 }}
-                          >
-                            <Trash2 size={15} color={theme.colors.text.muted} />
-                          </Pressable>
-                        )}
-                      </View>
-                    );
-                  })}
-                </ScrollView>
-              </>
-            )}
-          </View>
-        </View>
-      </Modal>
+        playlist={activePlaylist}
+        loading={playlistLoading}
+        autoDownload={autoDownloadPlaylist}
+        onClose={() => {
+          setActivePlaylist(null);
+          setAutoDownloadPlaylist(false);
+        }}
+        onPlaylistUpdated={setActivePlaylist}
+      />
 
       <YTMAuthWebViewModal
         visible={authModalOpen}
@@ -625,51 +534,5 @@ const styles = StyleSheet.create({
     color: theme.colors.text.secondary,
     fontSize: 11,
     marginTop: 2,
-  },
-  modalBackdrop: {
-    flex: 1,
-    backgroundColor: "rgba(0,0,0,0.72)",
-    justifyContent: "flex-end",
-  },
-  modalSheet: {
-    backgroundColor: theme.colors.bg.elevated,
-    borderTopLeftRadius: theme.radius.xl,
-    borderTopRightRadius: theme.radius.xl,
-    padding: 18,
-    borderTopWidth: 1,
-    borderColor: theme.colors.glass.border,
-  },
-  modalHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    marginBottom: 14,
-  },
-  modalTitle: {
-    color: theme.colors.text.primary,
-    ...theme.typography.h2,
-    flex: 1,
-    marginRight: 12,
-  },
-  mirrorCard: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 12,
-    padding: 14,
-    borderRadius: theme.radius.md,
-    backgroundColor: theme.colors.bg.base,
-    borderWidth: 1,
-    borderColor: theme.colors.glass.borderSubtle,
-    marginBottom: 12,
-  },
-  mirrorTitle: {
-    color: theme.colors.text.primary,
-    fontSize: 14,
-    fontWeight: "700",
-  },
-  mirrorSub: {
-    color: theme.colors.text.secondary,
-    fontSize: 11,
-    marginTop: 3,
   },
 });

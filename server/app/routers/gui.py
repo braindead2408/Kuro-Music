@@ -30,6 +30,15 @@ async def gui_redirect() -> RedirectResponse:
     return RedirectResponse(url="/", status_code=307)
 
 
+@router.get("/favicon.ico", include_in_schema=False)
+async def favicon() -> FileResponse:
+    return FileResponse(
+        STATIC_DIR / "logo.svg",
+        media_type="image/svg+xml",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
 @router.get("/api/admin/overview")
 async def admin_overview(
     request: Request,
@@ -98,8 +107,12 @@ async def admin_overview(
         for room in jam_manager._rooms.values()
     ]
 
+    tunnel_sync = getattr(request.app.state, "tunnel_sync", None)
+    tunnel_info = tunnel_sync.status_dict() if tunnel_sync else {}
+
     return {
         "users": users,
+        "tunnel": tunnel_info,
         "stats": {
             "tracks_total": track_stats["total"],
             "tracks_local": track_stats["local_count"],

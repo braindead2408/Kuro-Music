@@ -24,6 +24,7 @@ import type {
 
 interface RetryableConfig extends InternalAxiosRequestConfig {
   _retry?: boolean;
+  _discoveryRetried?: boolean;
 }
 
 export interface TokenResponseDTO {
@@ -50,12 +51,81 @@ export function normalizeServerUrl(raw: string): string {
   return `${isIp || isLocalOrPort ? "http" : "https"}://${trimmed}`;
 }
 
+export interface ResolvedServerEndpoint {
+  url: string;
+  discoveryUrl: string | null;
+}
+
+/**
+ * Resolves a permanent Cloudflare Workers discovery URL (e.g. *.workers.dev)
+ * via GET /endpoint into the live Quick Tunnel URL, or returns direct URLs as-is.
+ */
+export async function resolveServerEndpoint(rawUrl: string): Promise<ResolvedServerEndpoint> {
+  const cleanUrl = normalizeServerUrl(rawUrl);
+  if (!cleanUrl) {
+    return { url: "", discoveryUrl: null };
+  }
+  const looksLikeDiscovery = /\.workers\.dev$/i.test(new URL(cleanUrl).hostname);
+  if (!looksLikeDiscovery) {
+    return { url: cleanUrl, discoveryUrl: null };
+  }
+  const res = await axios.get<{ url?: string }>(`${cleanUrl}/endpoint`, { timeout: 7000 });
+  const target = normalizeServerUrl(res.data?.url ?? "");
+  if (!target) {
+    throw new Error("Discovery worker returned no active server URL.");
+  }
+  return { url: target, discoveryUrl: cleanUrl };
+}
+
+let discoveryPromise: Promise<string | null> | null = null;
+
+export async function refreshDiscoveryUrl(): Promise<string | null> {
+  const profile = getActiveProfile();
+  if (!profile?.discoveryUrl) return null;
+  if (discoveryPromise) return discoveryPromise;
+
+  discoveryPromise = (async () => {
+    try {
+      const res = await axios.get<{ url?: string }>(`${profile.discoveryUrl}/endpoint`, {
+        timeout: 6000,
+      });
+      const nextUrl = normalizeServerUrl(res.data?.url ?? "");
+      if (nextUrl && nextUrl !== profile.url) {
+        useAppStore.getState().updateActiveUrl(nextUrl);
+      }
+      return nextUrl || null;
+    } catch {
+      return null;
+    } finally {
+      discoveryPromise = null;
+    }
+  })();
+
+  return discoveryPromise;
+}
+
+export function upgradeHdCoverUrl(url: string): string {
+  if (/googleusercontent\.com|ggpht\.com/i.test(url)) {
+    if (url.includes("=")) {
+      const idx = url.lastIndexOf("=");
+      const suffix = url.slice(idx + 1);
+      if (/^[whs]\d+/i.test(suffix)) {
+        return `${url.slice(0, idx)}=w1200-h1200-l90-rj`;
+      }
+    }
+    return `${url}=w1200-h1200-l90-rj`;
+  }
+  return url;
+}
+
 export function resolveCoverUrl(
   relativeOrAbsolute?: string | null,
   serverUrl?: string
 ): string | null {
   if (!relativeOrAbsolute) return null;
-  if (/^(https?:|file:)/i.test(relativeOrAbsolute)) return relativeOrAbsolute;
+  if (/^(https?:|file:)/i.test(relativeOrAbsolute)) {
+    return upgradeHdCoverUrl(relativeOrAbsolute);
+  }
   const base = serverUrl ?? getActiveProfile()?.url ?? "";
   if (!base) return null;
   return `${base}${relativeOrAbsolute.startsWith("/") ? "" : "/"}${relativeOrAbsolute}`;
@@ -182,6 +252,20 @@ apiClient.interceptors.response.use(
   (response) => response,
   async (error: AxiosError) => {
     const original = error.config as RetryableConfig | undefined;
+    const status = error.response?.status;
+    if (
+      original &&
+      !original._discoveryRetried &&
+      (!error.response || status === 502 || status === 530) &&
+      getActiveProfile()?.discoveryUrl
+    ) {
+      original._discoveryRetried = true;
+      const nextUrl = await refreshDiscoveryUrl();
+      if (nextUrl) {
+        original.baseURL = nextUrl;
+        return apiClient(original);
+      }
+    }
     if (
       error.response?.status === 401 &&
       original &&
@@ -255,6 +339,27 @@ export const kuroApi = {
 
   async triggerLibraryScan(): Promise<{ scanned: number; indexed: number; removed: number }> {
     const res = await apiClient.post("/api/library/scan");
+    return res.data;
+  },
+
+  async removeTrackFromServer(
+    trackId: string
+  ): Promise<{ status: string; track_id: string; file_deleted: boolean }> {
+    const res = await apiClient.delete(`/api/library/tracks/${encodeURIComponent(trackId)}`);
+    return res.data;
+  },
+
+  async refreshTrackHdCover(trackId: string): Promise<UnifiedTrack> {
+    const res = await apiClient.post<ServerTrackDTO>(
+      `/api/library/tracks/${encodeURIComponent(trackId)}/hd-cover`
+    );
+    return mapServerTrackToUnified(res.data, getActiveProfile()?.url);
+  },
+
+  async refreshAllHdCovers(): Promise<{ checked: number; updated: number }> {
+    const res = await apiClient.post<{ checked: number; updated: number }>(
+      "/api/library/refresh-hd-covers"
+    );
     return res.data;
   },
 
@@ -340,10 +445,15 @@ export const kuroApi = {
     });
   },
 
-  async connectYtmAuth(cookies: string, userAgent?: string): Promise<YTMAuthStatusDTO> {
+  async connectYtmAuth(
+    cookies: string,
+    userAgent?: string,
+    authUser = "0"
+  ): Promise<YTMAuthStatusDTO> {
     const res = await apiClient.post<YTMAuthStatusDTO>("/api/user/ytm-auth", {
       cookies,
       user_agent: userAgent,
+      auth_user: authUser,
     });
     return res.data;
   },
@@ -373,7 +483,9 @@ export const kuroApi = {
   },
 
   async getYtmPlaylistDetail(playlistId: string): Promise<YTMPlaylistDetailDTO> {
-    const res = await apiClient.get<YTMPlaylistDetailDTO>(`/api/ytm/playlists/${playlistId}`);
+    const res = await apiClient.get<YTMPlaylistDetailDTO>(
+      `/api/ytm/playlists/${encodeURIComponent(playlistId)}`
+    );
     return res.data;
   },
 
@@ -447,6 +559,27 @@ function parseLrc(lrc: string): SyncedLyricLine[] {
     }
   }
   return lines.sort((a, b) => a.timeMs - b.timeMs);
+}
+
+/**
+ * Extracts a YouTube / YouTube Music playlist ID from a URL or raw ID string.
+ */
+export function extractYtmPlaylistId(rawInput: string): string | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+
+  const listMatch = trimmed.match(/(?:[?&#]|^)list=([a-zA-Z0-9_-]+)/i);
+  let id = listMatch ? listMatch[1] : null;
+
+  if (!id && !/[/:?=&\s]/.test(trimmed) && /^[a-zA-Z0-9_-]{2,}$/.test(trimmed)) {
+    id = trimmed;
+  }
+
+  if (!id) return null;
+  if (id.startsWith("VL") && id.length > 4) {
+    id = id.slice(2);
+  }
+  return id;
 }
 
 /**

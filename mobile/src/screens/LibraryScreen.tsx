@@ -7,15 +7,18 @@ import {
   Text,
   View,
 } from "react-native";
-import { Radio, Settings } from "lucide-react-native";
+import { Link2, Radio, Settings } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { kuroApi } from "../api/client";
+import { PlaylistLinkCard } from "../components/PlaylistLinkCard";
 import { TrackRow } from "../components/TrackRow";
+import { YTMPlaylistModal } from "../components/YTMPlaylistModal";
 import { audioPlayer } from "../services/audioPlayer";
 import { offlineManager } from "../services/offlineManager";
-import { useAppStore } from "../store/useAppStore";
-import { formatBytes, theme } from "../theme/tokens";
-import type { UnifiedTrack } from "../types/music";
+import { promptTrackManageActions } from "../services/trackActions";
+import { getActiveProfile, useAppStore } from "../store/useAppStore";
+import { formatBytes, theme, useTheme } from "../theme/tokens";
+import type { UnifiedTrack, YTMPlaylistDetailDTO } from "../types/music";
 
 interface LibraryScreenProps {
   onOpenSettings: () => void;
@@ -27,6 +30,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
   onOpenJam,
 }) => {
   const insets = useSafeAreaInsets();
+  const activeTheme = useTheme();
   const currentTrack = useAppStore((s) => s.currentTrack);
   const offlineOnlyMode = useAppStore((s) => s.offlineOnlyMode);
   const downloads = useAppStore((s) => s.downloads);
@@ -37,6 +41,9 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
   );
   const [tracks, setTracks] = useState<UnifiedTrack[]>([]);
   const [refreshing, setRefreshing] = useState(false);
+  const [showLinkImporter, setShowLinkImporter] = useState(false);
+  const [activePlaylist, setActivePlaylist] = useState<YTMPlaylistDetailDTO | null>(null);
+  const [autoDownloadPlaylist, setAutoDownloadPlaylist] = useState(false);
 
   const loadLibrary = useCallback(async () => {
     if (offlineOnlyMode) return;
@@ -58,16 +65,32 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
     setRefreshing(false);
   };
 
-  const downloadedRecords = Object.values(downloads);
+  const activeProfile = getActiveProfile();
+  const downloadedRecords = Object.values(downloads).filter(
+    (r) => !r.accountId || !activeProfile?.id || r.accountId === activeProfile.id
+  );
   const downloadedTracks = downloadedRecords.map((r) => r.track);
   const totalBytes = downloadedRecords.reduce((acc, r) => acc + r.bytes, 0);
   const activeList = tab === "downloaded" ? downloadedTracks : tracks;
 
   return (
-    <View style={[styles.root, { paddingTop: insets.top + 14 }]}>
+    <View style={[styles.root, { paddingTop: insets.top + 14, backgroundColor: activeTheme.colors.bg.base }]}>
       <View style={styles.header}>
         <Text style={styles.title}>Library</Text>
         <View style={styles.headerActions}>
+          <Pressable
+            onPress={() => setShowLinkImporter((prev) => !prev)}
+            style={[styles.iconBtn, showLinkImporter && styles.linkActiveBtn]}
+          >
+            <Link2
+              size={18}
+              color={
+                showLinkImporter
+                  ? theme.colors.accent.default
+                  : theme.colors.text.primary
+              }
+            />
+          </Pressable>
           <Pressable
             onPress={onOpenJam}
             style={[styles.iconBtn, jamRoom && styles.jamActiveBtn]}
@@ -109,6 +132,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
 
       <ScrollView
         contentContainerStyle={{ paddingHorizontal: 14, paddingBottom: 175 }}
+        keyboardShouldPersistTaps="handled"
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
@@ -117,6 +141,16 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
           />
         }
       >
+        {showLinkImporter && (
+          <PlaylistLinkCard
+            onPlaylistLoaded={(detail, autoDownload) => {
+              setAutoDownloadPlaylist(autoDownload);
+              setActivePlaylist(detail);
+              setShowLinkImporter(false);
+            }}
+          />
+        )}
+
         {activeList.length === 0 ? (
           <Text style={styles.emptyText}>
             {tab === "downloaded"
@@ -131,10 +165,32 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
               isActive={currentTrack?.key === track.key}
               onPress={() => audioPlayer.playQueue(activeList, idx)}
               onDownloadPress={() => offlineManager.downloadTrack(track)}
+              onManagePress={() =>
+                promptTrackManageActions(track, {
+                  onRemovedFromServer: (removed) =>
+                    setTracks((prev) => prev.filter((t) => t.key !== removed.key)),
+                  onCoverUpdated: (updated) =>
+                    setTracks((prev) =>
+                      prev.map((t) => (t.key === updated.key ? updated : t))
+                    ),
+                })
+              }
             />
           ))
         )}
       </ScrollView>
+
+      <YTMPlaylistModal
+        visible={Boolean(activePlaylist)}
+        playlist={activePlaylist}
+        loading={false}
+        autoDownload={autoDownloadPlaylist}
+        onClose={() => {
+          setActivePlaylist(null);
+          setAutoDownloadPlaylist(false);
+        }}
+        onPlaylistUpdated={setActivePlaylist}
+      />
     </View>
   );
 };
@@ -172,6 +228,10 @@ const styles = StyleSheet.create({
   jamActiveBtn: {
     borderColor: theme.colors.accent.success,
     backgroundColor: "rgba(34, 197, 94, 0.14)",
+  },
+  linkActiveBtn: {
+    borderColor: theme.colors.accent.default,
+    backgroundColor: "rgba(139, 92, 246, 0.16)",
   },
   segmentRow: {
     flexDirection: "row",

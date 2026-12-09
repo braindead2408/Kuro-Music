@@ -2,17 +2,20 @@ import React from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { BlurView } from "expo-blur";
 import { Image } from "expo-image";
+import { LinearGradient } from "expo-linear-gradient";
 import { Music2, Pause, Play, SkipForward } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { State, usePlaybackState, useProgress } from "react-native-track-player";
 import { audioPlayer } from "../services/audioPlayer";
 import { useAppStore } from "../store/useAppStore";
-import { theme } from "../theme/tokens";
+import { theme, useTheme } from "../theme/tokens";
 
 export const MiniPlayer: React.FC = () => {
   const insets = useSafeAreaInsets();
+  const activeTheme = useTheme();
   const currentTrack = useAppStore((s) => s.currentTrack);
   const ambientPalette = useAppStore((s) => s.ambientPalette);
+  const dynamicAlbumGlow = useAppStore((s) => s.dynamicAlbumGlow);
   const setNowPlayingOpen = useAppStore((s) => s.setNowPlayingOpen);
   const playbackState = usePlaybackState();
   const progress = useProgress(500);
@@ -24,37 +27,45 @@ export const MiniPlayer: React.FC = () => {
     progress.duration > 0
       ? Math.min(100, Math.max(0, (progress.position / progress.duration) * 100))
       : 0;
+  const accentColor = dynamicAlbumGlow
+    ? ambientPalette.primary
+    : activeTheme.colors.accent.default;
 
   return (
     <View
       pointerEvents="box-none"
       style={[styles.container, { bottom: Math.max(insets.bottom, 12) + 72 }]}
     >
-      <Pressable onPress={() => setNowPlayingOpen(true)}>
-        <BlurView intensity={50} tint="dark" style={styles.blurCard}>
-          <View
+      <Pressable onPress={() => setNowPlayingOpen(true)} style={styles.pressWrap}>
+        <BlurView intensity={75} tint="dark" style={styles.blurCard}>
+          <LinearGradient
+            colors={[activeTheme.colors.glass.playerTop, activeTheme.colors.glass.playerBottom]}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 0, y: 1 }}
             style={[
               styles.inner,
-              { borderColor: `${ambientPalette.primary}44` },
+              {
+                borderColor: `${accentColor}38`,
+              },
             ]}
           >
-            {currentTrack.coverThumbUrl || currentTrack.coverUrl ? (
+            {currentTrack.coverUrl || currentTrack.coverThumbUrl ? (
               <Image
-                source={{ uri: currentTrack.coverThumbUrl ?? currentTrack.coverUrl ?? undefined }}
-                style={styles.art}
-                contentFit="cover"
+                source={{ uri: currentTrack.coverUrl ?? currentTrack.coverThumbUrl ?? undefined }}
+                style={[styles.art, { backgroundColor: activeTheme.colors.bg.elevated }]}
+                contentFit="contain"
               />
             ) : (
-              <View style={[styles.art, styles.artFallback]}>
-                <Music2 size={18} color={theme.colors.text.muted} />
+              <View style={[styles.art, styles.artFallback, { backgroundColor: activeTheme.colors.bg.elevated }]}>
+                <Music2 size={16} color={activeTheme.colors.text.muted} />
               </View>
             )}
 
             <View style={styles.meta}>
-              <Text numberOfLines={1} style={styles.title}>
+              <Text numberOfLines={1} style={[styles.title, { color: activeTheme.colors.text.primary }]}>
                 {currentTrack.title}
               </Text>
-              <Text numberOfLines={1} style={styles.artist}>
+              <Text numberOfLines={1} style={[styles.artist, { color: activeTheme.colors.text.secondary }]}>
                 {currentTrack.artist}
               </Text>
             </View>
@@ -69,9 +80,17 @@ export const MiniPlayer: React.FC = () => {
                 style={styles.ctrlBtn}
               >
                 {isPlaying ? (
-                  <Pause size={20} color={theme.colors.text.primary} fill={theme.colors.text.primary} />
+                  <Pause
+                    size={19}
+                    color={activeTheme.colors.text.primary}
+                    fill={activeTheme.colors.text.primary}
+                  />
                 ) : (
-                  <Play size={20} color={theme.colors.text.primary} fill={theme.colors.text.primary} />
+                  <Play
+                    size={19}
+                    color={activeTheme.colors.text.primary}
+                    fill={activeTheme.colors.text.primary}
+                  />
                 )}
               </Pressable>
               <Pressable
@@ -82,7 +101,7 @@ export const MiniPlayer: React.FC = () => {
                 hitSlop={10}
                 style={styles.ctrlBtn}
               >
-                <SkipForward size={20} color={theme.colors.text.secondary} />
+                <SkipForward size={19} color={activeTheme.colors.text.secondary} />
               </Pressable>
             </View>
 
@@ -90,11 +109,11 @@ export const MiniPlayer: React.FC = () => {
               <View
                 style={[
                   styles.progressFill,
-                  { width: `${pct}%`, backgroundColor: ambientPalette.primary },
+                  { width: `${pct}%`, backgroundColor: accentColor },
                 ]}
               />
             </View>
-          </View>
+          </LinearGradient>
         </BlurView>
       </Pressable>
     </View>
@@ -107,6 +126,13 @@ const styles = StyleSheet.create({
     left: 16,
     right: 16,
   },
+  pressWrap: {
+    shadowColor: "#000",
+    shadowOpacity: 0.45,
+    shadowRadius: 16,
+    shadowOffset: { width: 0, height: 8 },
+    elevation: 10,
+  },
   blurCard: {
     borderRadius: theme.radius.lg,
     overflow: "hidden",
@@ -114,18 +140,16 @@ const styles = StyleSheet.create({
   inner: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: theme.colors.glass.surface,
     borderWidth: 1,
     borderRadius: theme.radius.lg,
-    paddingHorizontal: 10,
+    paddingHorizontal: 11,
     paddingVertical: 9,
   },
   art: {
-    width: 42,
-    height: 42,
-    borderRadius: theme.radius.sm,
-    backgroundColor: theme.colors.bg.elevated,
-    marginRight: 10,
+    width: 40,
+    height: 40,
+    borderRadius: 10,
+    marginRight: 11,
   },
   artFallback: {
     alignItems: "center",
@@ -136,19 +160,18 @@ const styles = StyleSheet.create({
     marginRight: 8,
   },
   title: {
-    color: theme.colors.text.primary,
-    fontSize: 14,
+    fontSize: 13.5,
     fontWeight: "600",
+    letterSpacing: -0.2,
   },
   artist: {
-    color: theme.colors.text.secondary,
     fontSize: 12,
-    marginTop: 2,
+    marginTop: 1,
   },
   controls: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 6,
+    gap: 4,
   },
   ctrlBtn: {
     width: 34,
@@ -158,8 +181,8 @@ const styles = StyleSheet.create({
   },
   progressTrack: {
     position: "absolute",
-    left: 10,
-    right: 10,
+    left: 12,
+    right: 12,
     bottom: 0,
     height: 2,
     backgroundColor: "rgba(255,255,255,0.08)",

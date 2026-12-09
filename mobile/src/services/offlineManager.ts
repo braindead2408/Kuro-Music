@@ -1,6 +1,6 @@
 import * as FileSystem from "expo-file-system";
 import { buildStreamUrl } from "../api/client";
-import { useAppStore } from "../store/useAppStore";
+import { getActiveProfile, useAppStore } from "../store/useAppStore";
 import type { DownloadedTrackRecord, UnifiedTrack } from "../types/music";
 
 const OFFLINE_ROOT = `${FileSystem.documentDirectory ?? ""}kuro-offline/`;
@@ -66,6 +66,7 @@ export const offlineManager = {
 
       const record: DownloadedTrackRecord = {
         key: track.key,
+        accountId: getActiveProfile()?.id,
         track: {
           ...track,
           coverUrl: coverLocalUri ?? track.coverUrl,
@@ -84,8 +85,18 @@ export const offlineManager = {
     }
   },
 
-  async downloadPlaylist(tracks: UnifiedTrack[]): Promise<number> {
+  async downloadPlaylist(
+    tracks: UnifiedTrack[],
+    onProgress?: (
+      processed: number,
+      total: number,
+      completed: number,
+      track: UnifiedTrack
+    ) => void
+  ): Promise<number> {
     let completed = 0;
+    let processed = 0;
+    const total = tracks.length;
     for (const track of tracks) {
       try {
         await this.downloadTrack(track);
@@ -93,6 +104,8 @@ export const offlineManager = {
       } catch {
         // Continue downloading remaining tracks
       }
+      processed += 1;
+      onProgress?.(processed, total, completed, track);
     }
     return completed;
   },
@@ -111,6 +124,12 @@ export const offlineManager = {
   async clearAll(): Promise<void> {
     await FileSystem.deleteAsync(OFFLINE_ROOT, { idempotent: true });
     useAppStore.getState().clearAllDownloads();
+  },
+
+  getDownloadsForAccount(accountId?: string | null): DownloadedTrackRecord[] {
+    const all = Object.values(useAppStore.getState().downloads);
+    if (!accountId) return all;
+    return all.filter((item) => !item.accountId || item.accountId === accountId);
   },
 
   getTotalCacheBytes(): number {

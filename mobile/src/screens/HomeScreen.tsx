@@ -13,11 +13,13 @@ import { Image } from "expo-image";
 import { Download, Disc, ListPlus, Music2, Play, Radio, Settings, Sparkles } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { kuroApi, mapPlaylistItemToUnified, resolveCoverUrl } from "../api/client";
+import { KuroLogo } from "../components/KuroLogo";
 import { TrackRow } from "../components/TrackRow";
 import { audioPlayer } from "../services/audioPlayer";
 import { offlineManager } from "../services/offlineManager";
+import { promptTrackManageActions } from "../services/trackActions";
 import { getActiveProfile, useAppStore } from "../store/useAppStore";
-import { theme } from "../theme/tokens";
+import { theme, useTheme } from "../theme/tokens";
 import type { PlayHistoryDTO, PlaylistDTO, UnifiedTrack } from "../types/music";
 
 interface HomeScreenProps {
@@ -30,6 +32,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onOpenJam,
 }) => {
   const insets = useSafeAreaInsets();
+  const activeTheme = useTheme();
   const currentTrack = useAppStore((s) => s.currentTrack);
   const offlineOnlyMode = useAppStore((s) => s.offlineOnlyMode);
   const downloads = useAppStore((s) => s.downloads);
@@ -98,8 +101,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   }, [history, profile?.url]);
 
   const downloadedTracks = useMemo(
-    () => Object.values(downloads).map((d) => d.track),
-    [downloads]
+    () =>
+      Object.values(downloads)
+        .filter((d) => !d.accountId || !profile?.id || d.accountId === profile.id)
+        .map((d) => d.track),
+    [downloads, profile?.id]
   );
 
   const smartMixes = useMemo(() => {
@@ -173,7 +179,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
   return (
     <ScrollView
-      style={styles.root}
+      style={[styles.root, { backgroundColor: activeTheme.colors.bg.base }]}
       contentContainerStyle={{
         paddingTop: insets.top + 16,
         paddingBottom: 170,
@@ -188,13 +194,16 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       }
     >
       <View style={styles.headerRow}>
-        <View>
-          <Text style={styles.greeting}>Kuro Music</Text>
-          <Text style={styles.subGreeting}>
-            {offlineOnlyMode
-              ? "Offline Airplane Mode"
-              : `${profile?.name ?? "Server"} • ${profile?.username ?? ""}`}
-          </Text>
+        <View style={styles.brandLeft}>
+          <KuroLogo size={38} />
+          <View>
+            <Text style={styles.greeting}>Kuro Music</Text>
+            <Text style={styles.subGreeting}>
+              {offlineOnlyMode
+                ? "Offline Airplane Mode"
+                : `${profile?.name ?? "Server"} • ${profile?.username ?? ""}`}
+            </Text>
+          </View>
         </View>
         <View style={{ flexDirection: "row", gap: 10 }}>
           {onOpenJam && (
@@ -358,6 +367,16 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           isActive={currentTrack?.key === track.key}
           onPress={() => audioPlayer.playQueue(arr, idx)}
           onDownloadPress={() => offlineManager.downloadTrack(track)}
+          onManagePress={() =>
+            promptTrackManageActions(track, {
+              onRemovedFromServer: (removed) =>
+                setRecentTracks((prev) => prev.filter((t) => t.key !== removed.key)),
+              onCoverUpdated: (updated) =>
+                setRecentTracks((prev) =>
+                  prev.map((t) => (t.key === updated.key ? updated : t))
+                ),
+            })
+          }
         />
       ))}
     </ScrollView>
@@ -374,6 +393,11 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "center",
     marginBottom: 18,
+  },
+  brandLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 11,
   },
   greeting: {
     color: theme.colors.text.primary,

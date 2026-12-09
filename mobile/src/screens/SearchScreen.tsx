@@ -15,8 +15,9 @@ import { kuroApi } from "../api/client";
 import { TrackRow } from "../components/TrackRow";
 import { audioPlayer } from "../services/audioPlayer";
 import { offlineManager } from "../services/offlineManager";
-import { useAppStore } from "../store/useAppStore";
-import { theme } from "../theme/tokens";
+import { promptTrackManageActions } from "../services/trackActions";
+import { getActiveProfile, useAppStore } from "../store/useAppStore";
+import { theme, useTheme } from "../theme/tokens";
 import type { SearchFilter, UnifiedTrack } from "../types/music";
 
 const FILTERS: { key: SearchFilter; label: string }[] = [
@@ -28,6 +29,7 @@ const FILTERS: { key: SearchFilter; label: string }[] = [
 
 export const SearchScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
+  const activeTheme = useTheme();
   const currentTrack = useAppStore((s) => s.currentTrack);
   const downloads = useAppStore((s) => s.downloads);
   const offlineOnlyMode = useAppStore((s) => s.offlineOnlyMode);
@@ -78,7 +80,10 @@ export const SearchScreen: React.FC = () => {
   }, [query, filter, offlineOnlyMode]);
 
   const downloadedList = useMemo(() => {
-    const all = Object.values(downloads).map((d) => d.track);
+    const profileId = getActiveProfile()?.id;
+    const all = Object.values(downloads)
+      .filter((d) => !d.accountId || !profileId || d.accountId === profileId)
+      .map((d) => d.track);
     const q = query.trim().toLowerCase();
     if (!q) return all;
     return all.filter(
@@ -107,7 +112,7 @@ export const SearchScreen: React.FC = () => {
   }, [filter, downloadedList, serverResults, ytmResults]);
 
   return (
-    <View style={[styles.root, { paddingTop: insets.top + 14 }]}>
+    <View style={[styles.root, { paddingTop: insets.top + 14, backgroundColor: activeTheme.colors.bg.base }]}>
       <Text style={styles.title}>Search</Text>
 
       <View style={styles.searchBar}>
@@ -166,6 +171,16 @@ export const SearchScreen: React.FC = () => {
               isActive={currentTrack?.key === item.key}
               onPress={() => audioPlayer.playQueue(combinedResults, index)}
               onDownloadPress={() => offlineManager.downloadTrack(item)}
+              onManagePress={() =>
+                promptTrackManageActions(item, {
+                  onRemovedFromServer: (removed) =>
+                    setServerResults((prev) => prev.filter((t) => t.key !== removed.key)),
+                  onCoverUpdated: (updated) =>
+                    setServerResults((prev) =>
+                      prev.map((t) => (t.key === updated.key ? updated : t))
+                    ),
+                })
+              }
             />
           )}
           ListEmptyComponent={

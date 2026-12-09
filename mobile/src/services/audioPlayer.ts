@@ -216,4 +216,42 @@ export const audioPlayer = {
       await TrackPlayer.seekTo(0);
     }
   },
+
+  async getRepeatMode(): Promise<RepeatMode> {
+    try {
+      return await TrackPlayer.getRepeatMode();
+    } catch {
+      return RepeatMode.Off;
+    }
+  },
+
+  async cycleRepeatMode(): Promise<RepeatMode> {
+    const current = await this.getRepeatMode();
+    const next =
+      current === RepeatMode.Off
+        ? RepeatMode.Queue
+        : current === RepeatMode.Queue
+          ? RepeatMode.Track
+          : RepeatMode.Off;
+    await TrackPlayer.setRepeatMode(next).catch(() => {});
+    return next;
+  },
+
+  async shuffleUpcoming(): Promise<void> {
+    const { queue, currentTrack } = useAppStore.getState();
+    if (queue.length < 2) return;
+    const currentIdx = currentTrack
+      ? queue.findIndex((t) => t.key === currentTrack.key)
+      : 0;
+    const active = queue[currentIdx] ?? queue[0];
+    const rest = queue.filter((_, i) => i !== currentIdx);
+    for (let i = rest.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = rest[i]!;
+      rest[i] = rest[j]!;
+      rest[j] = tmp;
+    }
+    const reordered = active ? [active, ...rest] : rest;
+    await this.playQueue(reordered, 0);
+  },
 };

@@ -14,7 +14,8 @@ export interface UserProfile {
 export interface ServerProfile {
   id: string;
   name: string;
-  url: string; // e.g., https://music.yourdomain.com or http://100.x.x.x:2000
+  url: string; // e.g., https://music.yourdomain.com or resolved Quick Tunnel URL
+  discoveryUrl?: string | null; // Optional permanent workers.dev discovery URL
   username: string;
   accessToken: string;
   refreshToken: string;
@@ -75,6 +76,7 @@ export interface UnifiedTrack {
 
 export interface DownloadedTrackRecord {
   key: string;
+  accountId?: string;
   track: UnifiedTrack;
   localUri: string;
   coverLocalUri?: string;

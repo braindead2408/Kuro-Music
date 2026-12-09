@@ -23,8 +23,12 @@ import {
   Music2,
   Pause,
   Play,
+  Repeat,
+  Repeat1,
+  Shuffle,
   SkipBack,
   SkipForward,
+  Trash2,
 } from "lucide-react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, {
@@ -35,25 +39,27 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { State, usePlaybackState, useProgress } from "react-native-track-player";
+import { RepeatMode, State, usePlaybackState, useProgress } from "react-native-track-player";
 import { fetchLyricsFromLRCLIB, kuroApi } from "../api/client";
 import { audioPlayer } from "../services/audioPlayer";
 import { jamClient } from "../services/jamClient";
 import { offlineManager } from "../services/offlineManager";
+import { promptTrackManageActions } from "../services/trackActions";
 import { useAppStore } from "../store/useAppStore";
-import { formatDuration, theme } from "../theme/tokens";
+import { formatDuration, theme, useTheme } from "../theme/tokens";
 import type { LyricsPayload } from "../types/music";
-import { AudioSpectrum } from "./AudioSpectrum";
 
 const SCREEN_HEIGHT = Dimensions.get("window").height;
 
 export const NowPlayingSheet: React.FC = () => {
   const insets = useSafeAreaInsets();
+  const activeTheme = useTheme();
   const isOpen = useAppStore((s) => s.isNowPlayingOpen);
   const setOpen = useAppStore((s) => s.setNowPlayingOpen);
   const currentTrack = useAppStore((s) => s.currentTrack);
   const queue = useAppStore((s) => s.queue);
   const ambientPalette = useAppStore((s) => s.ambientPalette);
+  const dynamicAlbumGlow = useAppStore((s) => s.dynamicAlbumGlow);
   const ytmConnected = useAppStore((s) => s.ytmConnected);
   const jamRoom = useAppStore((s) => s.jamRoom);
   const isDownloaded = useAppStore((s) =>
@@ -73,11 +79,9 @@ export const NowPlayingSheet: React.FC = () => {
   const [favorited, setFavorited] = useState(false);
   const [savingToServer, setSavingToServer] = useState(false);
   const [savedToServerDone, setSavedToServerDone] = useState(false);
+  const [repeatMode, setRepeatMode] = useState<RepeatMode>(RepeatMode.Off);
 
-  // Sheet swipe-down dismissal animation (60fps UI thread)
   const translateY = useSharedValue(0);
-
-  // Scrubber shared values
   const scrubberWidth = useSharedValue(1);
   const isScrubbing = useSharedValue(false);
   const scrubRatio = useSharedValue(0);
@@ -86,6 +90,7 @@ export const NowPlayingSheet: React.FC = () => {
   useEffect(() => {
     if (isOpen) {
       translateY.value = withSpring(0, { damping: 24, stiffness: 220 });
+      audioPlayer.getRepeatMode().then(setRepeatMode);
     }
   }, [isOpen, translateY]);
 
@@ -177,9 +182,9 @@ export const NowPlayingSheet: React.FC = () => {
       const job = await kuroApi.saveYTMTrackToServer(currentTrack.ytmVideoId);
       if (job.status === "completed") {
         setSavedToServerDone(true);
+        setSavingToServer(false);
         return;
       }
-      // Poll job status briefly
       const poll = setInterval(async () => {
         try {
           const latest = await kuroApi.getYTMJob(job.id);
@@ -205,6 +210,13 @@ export const NowPlayingSheet: React.FC = () => {
 
   if (!currentTrack) return null;
 
+  const glowPrimary = dynamicAlbumGlow
+    ? ambientPalette.primary
+    : activeTheme.colors.accent.default;
+  const glowSecondary = dynamicAlbumGlow
+    ? ambientPalette.secondary
+    : activeTheme.colors.accent.glowSecondary;
+
   return (
     <Modal
       visible={isOpen}
@@ -214,63 +226,77 @@ export const NowPlayingSheet: React.FC = () => {
       onRequestClose={() => setOpen(false)}
     >
       <GestureDetector gesture={sheetDismissGesture}>
-        <Animated.View style={[styles.root, animatedSheetStyle]}>
+        <Animated.View
+          style={[
+            styles.root,
+            { backgroundColor: activeTheme.colors.bg.base },
+            animatedSheetStyle,
+          ]}
+        >
           <LinearGradient
             colors={[
-              `${ambientPalette.primary}55`,
-              `${ambientPalette.secondary}CC`,
-              theme.colors.bg.base,
+              `${glowPrimary}38`,
+              `${glowSecondary}A6`,
+              activeTheme.colors.bg.base,
             ]}
-            locations={[0, 0.42, 0.92]}
+            locations={[0, 0.42, 0.9]}
             style={StyleSheet.absoluteFill}
           />
 
-          <View style={[styles.safeBody, { paddingTop: insets.top + 8, paddingBottom: insets.bottom + 20 }]}>
-            {/* Drag Handle + Header */}
+          <View
+            style={[
+              styles.safeBody,
+              { paddingTop: insets.top + 8, paddingBottom: insets.bottom + 20 },
+            ]}
+          >
+            {/* Minimal Drag Handle + Header */}
             <View style={styles.grabber} />
             <View style={styles.header}>
-              <Pressable onPress={() => setOpen(false)} hitSlop={12}>
-                <ChevronDown size={26} color={theme.colors.text.primary} />
+              <Pressable onPress={() => setOpen(false)} hitSlop={12} style={styles.headerSideBtn}>
+                <ChevronDown size={24} color={activeTheme.colors.text.secondary} />
               </Pressable>
 
-              <View style={styles.qualityPill}>
-                <Text style={styles.qualityText}>
+              <Text style={[styles.nowPlayingEyebrow, { color: activeTheme.colors.text.muted }]}>
+                NOW PLAYING
+              </Text>
+
+              <View
+                style={[
+                  styles.qualityPill,
+                  {
+                    backgroundColor: activeTheme.colors.glass.surface,
+                    borderColor: activeTheme.colors.glass.borderSubtle,
+                  },
+                ]}
+              >
+                <Text style={[styles.qualityText, { color: activeTheme.colors.text.primary }]}>
                   {isDownloaded ? `${currentTrack.qualityLabel} • OFFLINE` : currentTrack.qualityLabel}
                 </Text>
-              </View>
-
-              <View style={styles.headerRight}>
-                <Pressable
-                  onPress={() => setPanelMode((m) => (m === "lyrics" ? "art" : "lyrics"))}
-                  hitSlop={10}
-                  style={[styles.iconPill, panelMode === "lyrics" && styles.iconPillActive]}
-                >
-                  <Mic2 size={18} color={theme.colors.text.primary} />
-                </Pressable>
-                <Pressable
-                  onPress={() => setPanelMode((m) => (m === "queue" ? "art" : "queue"))}
-                  hitSlop={10}
-                  style={[styles.iconPill, panelMode === "queue" && styles.iconPillActive]}
-                >
-                  <ListMusic size={18} color={theme.colors.text.primary} />
-                </Pressable>
               </View>
             </View>
 
             {/* Main Viewport: Artwork / Synced Lyrics / Queue Drawer */}
             <View style={styles.centerStage}>
               {panelMode === "art" && (
-                <View style={styles.artworkCard}>
+                <View
+                  style={[
+                    styles.artworkCard,
+                    {
+                      backgroundColor: activeTheme.colors.bg.elevated,
+                      shadowColor: glowPrimary,
+                    },
+                  ]}
+                >
                   {currentTrack.coverUrl ? (
                     <Image
                       source={{ uri: currentTrack.coverUrl }}
                       style={styles.artwork}
-                      contentFit="cover"
+                      contentFit="contain"
                       transition={250}
                     />
                   ) : (
                     <View style={[styles.artwork, styles.artworkPlaceholder]}>
-                      <Music2 size={64} color={theme.colors.text.muted} />
+                      <Music2 size={64} color={activeTheme.colors.text.muted} />
                     </View>
                   )}
                 </View>
@@ -283,7 +309,7 @@ export const NowPlayingSheet: React.FC = () => {
                   showsVerticalScrollIndicator={false}
                 >
                   {lyricsLoading ? (
-                    <ActivityIndicator color={theme.colors.text.primary} style={{ marginTop: 40 }} />
+                    <ActivityIndicator color={activeTheme.colors.text.primary} style={{ marginTop: 40 }} />
                   ) : lyrics?.synced.length ? (
                     lyrics.synced.map((line, idx) => {
                       const active = idx === activeLyricIndex;
@@ -295,7 +321,10 @@ export const NowPlayingSheet: React.FC = () => {
                           <Text
                             style={[
                               styles.lyricLine,
-                              active && styles.lyricLineActive,
+                              active && {
+                                color: activeTheme.colors.text.primary,
+                                fontSize: 22,
+                              },
                             ]}
                           >
                             {line.text}
@@ -304,9 +333,11 @@ export const NowPlayingSheet: React.FC = () => {
                       );
                     })
                   ) : lyrics?.plain ? (
-                    <Text style={styles.lyricPlain}>{lyrics.plain}</Text>
+                    <Text style={[styles.lyricPlain, { color: activeTheme.colors.text.secondary }]}>
+                      {lyrics.plain}
+                    </Text>
                   ) : (
-                    <Text style={styles.emptyPanelText}>
+                    <Text style={[styles.emptyPanelText, { color: activeTheme.colors.text.muted }]}>
                       No synced or plain lyrics found on LRCLIB for this track.
                     </Text>
                   )}
@@ -315,31 +346,43 @@ export const NowPlayingSheet: React.FC = () => {
 
               {panelMode === "queue" && (
                 <ScrollView style={styles.queueBox} showsVerticalScrollIndicator={false}>
-                  <Text style={styles.queueTitle}>Up Next ({queue.length})</Text>
+                  <Text style={[styles.queueTitle, { color: activeTheme.colors.text.primary }]}>
+                    Up Next ({queue.length})
+                  </Text>
                   {queue.map((item, idx) => {
                     const isCurr = item.key === currentTrack.key;
                     return (
                       <Pressable
                         key={`${item.key}-${idx}`}
                         onPress={() => audioPlayer.skipToQueueIndex(idx)}
-                        style={[styles.queueRow, isCurr && styles.queueRowActive]}
+                        style={[
+                          styles.queueRow,
+                          isCurr && { backgroundColor: activeTheme.colors.glass.surface },
+                        ]}
                       >
-                        <Text style={styles.queueIdx}>{idx + 1}</Text>
+                        <Text style={[styles.queueIdx, { color: activeTheme.colors.text.muted }]}>
+                          {idx + 1}
+                        </Text>
                         <View style={{ flex: 1 }}>
                           <Text
                             numberOfLines={1}
                             style={[
                               styles.queueItemTitle,
-                              isCurr && { color: ambientPalette.primary },
+                              { color: isCurr ? glowPrimary : activeTheme.colors.text.primary },
                             ]}
                           >
                             {item.title}
                           </Text>
-                          <Text numberOfLines={1} style={styles.queueItemArtist}>
+                          <Text
+                            numberOfLines={1}
+                            style={[styles.queueItemArtist, { color: activeTheme.colors.text.secondary }]}
+                          >
                             {item.artist}
                           </Text>
                         </View>
-                        <Text style={styles.queueDur}>{formatDuration(item.duration)}</Text>
+                        <Text style={[styles.queueDur, { color: activeTheme.colors.text.muted }]}>
+                          {formatDuration(item.duration)}
+                        </Text>
                       </Pressable>
                     );
                   })}
@@ -347,13 +390,13 @@ export const NowPlayingSheet: React.FC = () => {
               )}
             </View>
 
-            {/* Track Meta & Favorite */}
+            {/* Minimal Track Meta & Favorite */}
             <View style={styles.metaRow}>
               <View style={{ flex: 1, marginRight: 12 }}>
-                <Text numberOfLines={1} style={styles.trackTitle}>
+                <Text numberOfLines={1} style={[styles.trackTitle, { color: activeTheme.colors.text.primary }]}>
                   {currentTrack.title}
                 </Text>
-                <Text numberOfLines={1} style={styles.trackArtist}>
+                <Text numberOfLines={1} style={[styles.trackArtist, { color: activeTheme.colors.text.secondary }]}>
                   {currentTrack.artist} • {currentTrack.album}
                 </Text>
               </View>
@@ -364,7 +407,6 @@ export const NowPlayingSheet: React.FC = () => {
                   try {
                     const res = await kuroApi.toggleFavorite(currentTrack);
                     setFavorited(res.favorited);
-                    // Two-way like sync to Google / YouTube Music
                     if (ytmConnected && currentTrack.ytmVideoId) {
                       kuroApi
                         .rateYtmSong(
@@ -380,20 +422,14 @@ export const NowPlayingSheet: React.FC = () => {
                 hitSlop={10}
               >
                 <Heart
-                  size={24}
-                  color={favorited ? theme.colors.accent.danger : theme.colors.text.secondary}
-                  fill={favorited ? theme.colors.accent.danger : "transparent"}
+                  size={22}
+                  color={favorited ? activeTheme.colors.accent.danger : activeTheme.colors.text.secondary}
+                  fill={favorited ? activeTheme.colors.accent.danger : "transparent"}
                 />
               </Pressable>
             </View>
 
-            {/* Real-Time Audio Spectrum Visualizer */}
-            <AudioSpectrum
-              isPlaying={isPlaying}
-              accentColor={ambientPalette.primary}
-            />
-
-            {/* 60fps Interactive Scrubber */}
+            {/* Whisper-Thin Interactive Scrubber */}
             <View style={styles.scrubberWrap}>
               <GestureDetector gesture={scrubGesture}>
                 <View
@@ -407,20 +443,32 @@ export const NowPlayingSheet: React.FC = () => {
                       style={[
                         styles.scrubFill,
                         animatedFillStyle,
-                        { backgroundColor: theme.colors.text.primary },
+                        { backgroundColor: glowPrimary },
                       ]}
                     />
                   </View>
                 </View>
               </GestureDetector>
               <View style={styles.timeRow}>
-                <Text style={styles.timeText}>{formatDuration(displayedPosition)}</Text>
-                <Text style={styles.timeText}>{formatDuration(currentDuration)}</Text>
+                <Text style={[styles.timeText, { color: activeTheme.colors.text.muted }]}>
+                  {formatDuration(displayedPosition)}
+                </Text>
+                <Text style={[styles.timeText, { color: activeTheme.colors.text.muted }]}>
+                  {formatDuration(currentDuration)}
+                </Text>
               </View>
             </View>
 
-            {/* Transport Controls */}
+            {/* Airy Minimalist Transport Row */}
             <View style={styles.transport}>
+              <Pressable
+                onPress={() => audioPlayer.shuffleUpcoming()}
+                hitSlop={12}
+                style={styles.secondaryCtrl}
+              >
+                <Shuffle size={19} color={activeTheme.colors.text.secondary} />
+              </Pressable>
+
               <Pressable
                 onPress={() => {
                   audioPlayer.previous();
@@ -428,7 +476,11 @@ export const NowPlayingSheet: React.FC = () => {
                 }}
                 hitSlop={12}
               >
-                <SkipBack size={30} color={theme.colors.text.primary} fill={theme.colors.text.primary} />
+                <SkipBack
+                  size={26}
+                  color={activeTheme.colors.text.primary}
+                  fill={activeTheme.colors.text.primary}
+                />
               </Pressable>
 
               <Pressable
@@ -436,12 +488,21 @@ export const NowPlayingSheet: React.FC = () => {
                   audioPlayer.togglePlayPause(isPlaying);
                   if (jamRoom) jamClient.togglePlay(isPlaying);
                 }}
-                style={styles.playButton}
+                style={[styles.playButton, { backgroundColor: activeTheme.colors.text.primary }]}
               >
                 {isPlaying ? (
-                  <Pause size={30} color={theme.colors.bg.base} fill={theme.colors.bg.base} />
+                  <Pause
+                    size={26}
+                    color={activeTheme.colors.bg.base}
+                    fill={activeTheme.colors.bg.base}
+                  />
                 ) : (
-                  <Play size={30} color={theme.colors.bg.base} fill={theme.colors.bg.base} style={{ marginLeft: 3 }} />
+                  <Play
+                    size={26}
+                    color={activeTheme.colors.bg.base}
+                    fill={activeTheme.colors.bg.base}
+                    style={{ marginLeft: 3 }}
+                  />
                 )}
               </Pressable>
 
@@ -452,12 +513,82 @@ export const NowPlayingSheet: React.FC = () => {
                 }}
                 hitSlop={12}
               >
-                <SkipForward size={30} color={theme.colors.text.primary} fill={theme.colors.text.primary} />
+                <SkipForward
+                  size={26}
+                  color={activeTheme.colors.text.primary}
+                  fill={activeTheme.colors.text.primary}
+                />
+              </Pressable>
+
+              <Pressable
+                onPress={async () => {
+                  const next = await audioPlayer.cycleRepeatMode();
+                  setRepeatMode(next);
+                }}
+                hitSlop={12}
+                style={styles.secondaryCtrl}
+              >
+                {repeatMode === RepeatMode.Track ? (
+                  <Repeat1 size={19} color={glowPrimary} />
+                ) : (
+                  <Repeat
+                    size={19}
+                    color={
+                      repeatMode === RepeatMode.Queue
+                        ? glowPrimary
+                        : activeTheme.colors.text.secondary
+                    }
+                  />
+                )}
               </Pressable>
             </View>
 
-            {/* Bottom Utility Bar: Offline Phone Download + Save to Server (for YTM) */}
+            {/* Minimal Bottom Utility Pills */}
             <View style={styles.bottomActions}>
+              <Pressable
+                onPress={() => setPanelMode((m) => (m === "lyrics" ? "art" : "lyrics"))}
+                style={[
+                  styles.utilityBtn,
+                  {
+                    backgroundColor:
+                      panelMode === "lyrics"
+                        ? `${glowPrimary}28`
+                        : activeTheme.colors.glass.surface,
+                    borderColor:
+                      panelMode === "lyrics"
+                        ? `${glowPrimary}66`
+                        : activeTheme.colors.glass.borderSubtle,
+                  },
+                ]}
+              >
+                <Mic2 size={14} color={panelMode === "lyrics" ? glowPrimary : activeTheme.colors.text.secondary} />
+                <Text style={[styles.utilityText, { color: activeTheme.colors.text.primary }]}>
+                  Lyrics
+                </Text>
+              </Pressable>
+
+              <Pressable
+                onPress={() => setPanelMode((m) => (m === "queue" ? "art" : "queue"))}
+                style={[
+                  styles.utilityBtn,
+                  {
+                    backgroundColor:
+                      panelMode === "queue"
+                        ? `${glowPrimary}28`
+                        : activeTheme.colors.glass.surface,
+                    borderColor:
+                      panelMode === "queue"
+                        ? `${glowPrimary}66`
+                        : activeTheme.colors.glass.borderSubtle,
+                  },
+                ]}
+              >
+                <ListMusic size={14} color={panelMode === "queue" ? glowPrimary : activeTheme.colors.text.secondary} />
+                <Text style={[styles.utilityText, { color: activeTheme.colors.text.primary }]}>
+                  Queue
+                </Text>
+              </Pressable>
+
               <Pressable
                 onPress={() => {
                   if (isDownloaded) {
@@ -466,17 +597,23 @@ export const NowPlayingSheet: React.FC = () => {
                     offlineManager.downloadTrack(currentTrack);
                   }
                 }}
-                style={styles.utilityBtn}
+                style={[
+                  styles.utilityBtn,
+                  {
+                    backgroundColor: activeTheme.colors.glass.surface,
+                    borderColor: activeTheme.colors.glass.borderSubtle,
+                  },
+                ]}
               >
                 {downloadPct !== undefined ? (
-                  <ActivityIndicator size="small" color={theme.colors.text.primary} />
+                  <ActivityIndicator size="small" color={activeTheme.colors.text.primary} />
                 ) : isDownloaded ? (
-                  <CheckCircle2 size={16} color={theme.colors.accent.success} />
+                  <CheckCircle2 size={14} color={activeTheme.colors.accent.success} />
                 ) : (
-                  <Download size={16} color={theme.colors.text.secondary} />
+                  <Download size={14} color={activeTheme.colors.text.secondary} />
                 )}
-                <Text style={styles.utilityText}>
-                  {isDownloaded ? "Offline Ready" : "Download"}
+                <Text style={[styles.utilityText, { color: activeTheme.colors.text.primary }]}>
+                  {isDownloaded ? "Offline" : "Download"}
                 </Text>
               </Pressable>
 
@@ -486,27 +623,50 @@ export const NowPlayingSheet: React.FC = () => {
                   disabled={savingToServer || savedToServerDone}
                   style={[
                     styles.utilityBtn,
-                    savedToServerDone && { borderColor: `${theme.colors.accent.success}55` },
+                    {
+                      backgroundColor: activeTheme.colors.glass.surface,
+                      borderColor: savedToServerDone
+                        ? `${activeTheme.colors.accent.success}55`
+                        : activeTheme.colors.glass.borderSubtle,
+                    },
                   ]}
                 >
                   {savingToServer ? (
-                    <ActivityIndicator size="small" color={theme.colors.accent.default} />
+                    <ActivityIndicator size="small" color={glowPrimary} />
                   ) : (
                     <HardDriveDownload
-                      size={16}
+                      size={14}
                       color={
                         savedToServerDone
-                          ? theme.colors.accent.success
-                          : theme.colors.accent.default
+                          ? activeTheme.colors.accent.success
+                          : glowPrimary
                       }
                     />
                   )}
-                  <Text style={styles.utilityText}>
-                    {savedToServerDone
-                      ? "Saved to Server"
-                      : savingToServer
-                      ? "Saving..."
-                      : "Save to Server"}
+                  <Text style={[styles.utilityText, { color: activeTheme.colors.text.primary }]}>
+                    {savedToServerDone ? "Saved" : savingToServer ? "Saving..." : "Save"}
+                  </Text>
+                </Pressable>
+              )}
+
+              {(isDownloaded || currentTrack.trackId) && (
+                <Pressable
+                  onPress={() =>
+                    promptTrackManageActions(currentTrack, {
+                      onRemovedFromServer: () => setOpen(false),
+                    })
+                  }
+                  style={[
+                    styles.utilityBtn,
+                    {
+                      backgroundColor: activeTheme.colors.glass.surface,
+                      borderColor: activeTheme.colors.glass.borderSubtle,
+                    },
+                  ]}
+                >
+                  <Trash2 size={14} color={activeTheme.colors.text.secondary} />
+                  <Text style={[styles.utilityText, { color: activeTheme.colors.text.primary }]}>
+                    Manage
                   </Text>
                 </Pressable>
               )}
@@ -521,69 +681,60 @@ export const NowPlayingSheet: React.FC = () => {
 const styles = StyleSheet.create({
   root: {
     flex: 1,
-    backgroundColor: theme.colors.bg.base,
   },
   safeBody: {
     flex: 1,
-    paddingHorizontal: 22,
+    paddingHorizontal: 24,
   },
   grabber: {
     alignSelf: "center",
-    width: 40,
+    width: 36,
     height: 4,
     borderRadius: 2,
-    backgroundColor: "rgba(255,255,255,0.28)",
-    marginBottom: 10,
+    backgroundColor: "rgba(255,255,255,0.22)",
+    marginBottom: 12,
   },
   header: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
   },
+  headerSideBtn: {
+    width: 34,
+    height: 34,
+    alignItems: "flex-start",
+    justifyContent: "center",
+  },
+  nowPlayingEyebrow: {
+    fontSize: 10.5,
+    fontWeight: "700",
+    letterSpacing: 1.4,
+  },
   qualityPill: {
     paddingHorizontal: 10,
     paddingVertical: 4,
     borderRadius: theme.radius.pill,
-    backgroundColor: theme.colors.glass.surface,
     borderWidth: 1,
-    borderColor: theme.colors.glass.borderSubtle,
   },
   qualityText: {
-    color: theme.colors.text.primary,
     ...theme.typography.micro,
-  },
-  headerRight: {
-    flexDirection: "row",
-    gap: 8,
-  },
-  iconPill: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: theme.colors.glass.surface,
-  },
-  iconPillActive: {
-    backgroundColor: theme.colors.glass.surfaceStrong,
   },
   centerStage: {
     flex: 1,
     justifyContent: "center",
-    marginVertical: 18,
+    marginVertical: 20,
   },
   artworkCard: {
     alignSelf: "center",
     width: "100%",
     aspectRatio: 1,
-    maxWidth: 340,
-    borderRadius: theme.radius.xl,
+    maxWidth: 332,
+    borderRadius: 24,
     overflow: "hidden",
-    backgroundColor: theme.colors.bg.elevated,
-    shadowColor: "#000",
-    shadowOpacity: 0.55,
-    shadowRadius: 24,
+    shadowOpacity: 0.38,
+    shadowRadius: 28,
     shadowOffset: { width: 0, height: 14 },
+    elevation: 14,
   },
   artwork: {
     width: "100%",
@@ -609,17 +760,11 @@ const styles = StyleSheet.create({
     fontWeight: "700",
     lineHeight: 28,
   },
-  lyricLineActive: {
-    color: theme.colors.text.primary,
-    fontSize: 22,
-  },
   lyricPlain: {
-    color: theme.colors.text.secondary,
     fontSize: 16,
     lineHeight: 24,
   },
   emptyPanelText: {
-    color: theme.colors.text.muted,
     textAlign: "center",
     marginTop: 48,
     fontSize: 14,
@@ -631,7 +776,6 @@ const styles = StyleSheet.create({
     padding: 14,
   },
   queueTitle: {
-    color: theme.colors.text.primary,
     ...theme.typography.h3,
     marginBottom: 12,
   },
@@ -643,58 +787,49 @@ const styles = StyleSheet.create({
     borderRadius: theme.radius.sm,
     gap: 10,
   },
-  queueRowActive: {
-    backgroundColor: theme.colors.glass.surface,
-  },
   queueIdx: {
-    color: theme.colors.text.muted,
     width: 22,
     fontSize: 12,
     fontVariant: ["tabular-nums"],
   },
   queueItemTitle: {
-    color: theme.colors.text.primary,
     fontSize: 14,
     fontWeight: "600",
   },
   queueItemArtist: {
-    color: theme.colors.text.secondary,
     fontSize: 12,
   },
   queueDur: {
-    color: theme.colors.text.muted,
     fontSize: 12,
   },
   metaRow: {
     flexDirection: "row",
     alignItems: "center",
-    marginBottom: 14,
+    marginBottom: 16,
   },
   trackTitle: {
-    color: theme.colors.text.primary,
     fontSize: 22,
     fontWeight: "700",
     letterSpacing: -0.4,
   },
   trackArtist: {
-    color: theme.colors.text.secondary,
     fontSize: 14,
     marginTop: 3,
   },
   scrubberWrap: {
-    marginBottom: 14,
+    marginBottom: 16,
   },
   scrubHitArea: {
     paddingVertical: 10,
   },
   scrubTrack: {
-    height: 4,
+    height: 3,
     borderRadius: 2,
-    backgroundColor: "rgba(255,255,255,0.18)",
+    backgroundColor: "rgba(255,255,255,0.16)",
     overflow: "hidden",
   },
   scrubFill: {
-    height: 4,
+    height: 3,
     borderRadius: 2,
   },
   timeRow: {
@@ -702,42 +837,45 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
   },
   timeText: {
-    color: theme.colors.text.muted,
-    fontSize: 12,
+    fontSize: 11.5,
     fontVariant: ["tabular-nums"],
   },
   transport: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-evenly",
-    marginBottom: 18,
+    justifyContent: "space-between",
+    paddingHorizontal: 8,
+    marginBottom: 22,
+  },
+  secondaryCtrl: {
+    width: 36,
+    height: 36,
+    alignItems: "center",
+    justifyContent: "center",
   },
   playButton: {
-    width: 68,
-    height: 68,
-    borderRadius: 34,
-    backgroundColor: theme.colors.text.primary,
+    width: 64,
+    height: 64,
+    borderRadius: 32,
     alignItems: "center",
     justifyContent: "center",
   },
   bottomActions: {
     flexDirection: "row",
     justifyContent: "center",
-    gap: 12,
+    flexWrap: "wrap",
+    gap: 8,
   },
   utilityBtn: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 7,
-    paddingHorizontal: 14,
-    paddingVertical: 9,
+    gap: 6,
+    paddingHorizontal: 13,
+    paddingVertical: 8,
     borderRadius: theme.radius.pill,
-    backgroundColor: theme.colors.glass.surface,
     borderWidth: 1,
-    borderColor: theme.colors.glass.borderSubtle,
   },
   utilityText: {
-    color: theme.colors.text.primary,
     fontSize: 12,
     fontWeight: "600",
   },

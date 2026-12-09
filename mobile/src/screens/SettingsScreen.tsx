@@ -15,6 +15,7 @@ import {
   Disc3,
   HardDrive,
   Minus,
+  Palette,
   Plus,
   Radio,
   RefreshCw,
@@ -33,7 +34,7 @@ import {
   reloadWithUpdate,
 } from "../services/otaUpdates";
 import { getActiveProfile, useAppStore } from "../store/useAppStore";
-import { formatBytes, theme } from "../theme/tokens";
+import { formatBytes, THEME_LIST, theme, useTheme } from "../theme/tokens";
 import type { HealthStatusDTO, QualityPreset } from "../types/music";
 import { YTMAuthWebViewModal } from "./YTMAuthWebViewModal";
 
@@ -55,11 +56,14 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onClose,
 }) => {
   const insets = useSafeAreaInsets();
+  const activeTheme = useTheme();
   const wifiQuality = useAppStore((s) => s.wifiQuality);
   const cellularQuality = useAppStore((s) => s.cellularQuality);
   const offlineOnlyMode = useAppStore((s) => s.offlineOnlyMode);
   const crossfadeEnabled = useAppStore((s) => s.crossfadeEnabled);
   const crossfadeSeconds = useAppStore((s) => s.crossfadeSeconds);
+  const themeId = useAppStore((s) => s.themeId);
+  const dynamicAlbumGlow = useAppStore((s) => s.dynamicAlbumGlow);
   const ytmConnected = useAppStore((s) => s.ytmConnected);
   const ytmAccountLabel = useAppStore((s) => s.ytmAccountLabel);
   const downloads = useAppStore((s) => s.downloads);
@@ -68,12 +72,16 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const setCellularQuality = useAppStore((s) => s.setCellularQuality);
   const setOfflineOnlyMode = useAppStore((s) => s.setOfflineOnlyMode);
   const setCrossfade = useAppStore((s) => s.setCrossfade);
+  const setThemeId = useAppStore((s) => s.setThemeId);
+  const setDynamicAlbumGlow = useAppStore((s) => s.setDynamicAlbumGlow);
   const setYtmAuthState = useAppStore((s) => s.setYtmAuthState);
 
   const [ytmWebViewOpen, setYtmWebViewOpen] = useState(false);
 
   const profile = getActiveProfile();
-  const downloadedItems = Object.values(downloads);
+  const downloadedItems = Object.values(downloads).filter(
+    (item) => !item.accountId || !profile?.id || item.accountId === profile.id
+  );
   const cacheBytes = downloadedItems.reduce((sum, item) => sum + item.bytes, 0);
 
   const [health, setHealth] = useState<HealthStatusDTO | null>(null);
@@ -158,14 +166,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   );
 
   return (
-    <ScrollView
-      style={styles.root}
-      contentContainerStyle={{
-        paddingTop: insets.top + 14,
-        paddingBottom: 175,
-        paddingHorizontal: 18,
-      }}
-    >
+    <View style={[styles.root, { paddingTop: insets.top + 10, backgroundColor: activeTheme.colors.bg.base }]}>
       <View style={styles.topBar}>
         <Text style={styles.title}>Settings</Text>
         {onClose && (
@@ -173,6 +174,86 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             <X size={20} color={theme.colors.text.primary} />
           </Pressable>
         )}
+      </View>
+
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={[
+          styles.scrollContent,
+          { paddingBottom: Math.max(insets.bottom + 40, 56) },
+        ]}
+        showsVerticalScrollIndicator
+        keyboardShouldPersistTaps="handled"
+        nestedScrollEnabled
+      >
+
+      {/* Appearance & Themes */}
+      <View
+        style={[
+          styles.card,
+          {
+            backgroundColor: activeTheme.colors.bg.elevated,
+            borderColor: activeTheme.colors.glass.borderSubtle,
+          },
+        ]}
+      >
+        <View style={styles.cardHeader}>
+          <Palette size={18} color={activeTheme.colors.accent.default} />
+          <Text style={styles.cardTitle}>Appearance &amp; Theme</Text>
+        </View>
+        <View style={styles.themeGrid}>
+          {THEME_LIST.map((preset) => {
+            const selected = preset.id === themeId;
+            return (
+              <Pressable
+                key={preset.id}
+                onPress={() => setThemeId(preset.id)}
+                style={[
+                  styles.themeTile,
+                  {
+                    backgroundColor: preset.colors.bg.base,
+                    borderColor: selected
+                      ? preset.colors.accent.default
+                      : activeTheme.colors.glass.borderSubtle,
+                  },
+                ]}
+              >
+                <View style={styles.themeSwatchRow}>
+                  <View
+                    style={[
+                      styles.themeSwatchDot,
+                      { backgroundColor: preset.colors.accent.default },
+                    ]}
+                  />
+                  <View
+                    style={[
+                      styles.themeSwatchDot,
+                      { backgroundColor: preset.colors.bg.elevated },
+                    ]}
+                  />
+                </View>
+                <Text style={styles.themeName}>{preset.name}</Text>
+                <Text numberOfLines={1} style={styles.themeSub}>
+                  {preset.subtitle}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+        <View style={[styles.switchRow, { marginTop: 14, marginBottom: 0 }]}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.rowPrimary}>Dynamic Album Glow</Text>
+            <Text style={styles.rowSecondary}>
+              Tint Now Playing &amp; mini player from active track artwork
+            </Text>
+          </View>
+          <Switch
+            value={dynamicAlbumGlow}
+            onValueChange={setDynamicAlbumGlow}
+            trackColor={{ false: "#27272A", true: activeTheme.colors.accent.default }}
+            thumbColor="#FAFAFA"
+          />
+        </View>
       </View>
 
       {/* Connect YouTube Music Account */}
@@ -376,15 +457,33 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             </View>
 
             {profile?.user.role === "admin" && (
-              <Pressable
-                onPress={handleRescan}
-                disabled={scanning}
-                style={styles.secondaryBtn}
-              >
-                <Text style={styles.secondaryBtnText}>
-                  {scanning ? "Scanning Library..." : "Trigger Library Rescan"}
-                </Text>
-              </Pressable>
+              <>
+                <Pressable
+                  onPress={handleRescan}
+                  disabled={scanning}
+                  style={styles.secondaryBtn}
+                >
+                  <Text style={styles.secondaryBtnText}>
+                    {scanning ? "Scanning Library..." : "Trigger Library Rescan"}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={async () => {
+                    try {
+                      const res = await kuroApi.refreshAllHdCovers();
+                      Alert.alert(
+                        "HD Covers Updated",
+                        `Checked ${res.checked} tracks • Upgraded ${res.updated} to HD.`
+                      );
+                    } catch {
+                      Alert.alert("Upgrade Failed", "Could not fetch HD covers.");
+                    }
+                  }}
+                  style={styles.secondaryBtn}
+                >
+                  <Text style={styles.secondaryBtnText}>Upgrade Covers to HD</Text>
+                </Pressable>
+              </>
             )}
           </View>
         ) : (
@@ -396,15 +495,10 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         )}
       </View>
 
-        <YTMAuthWebViewModal
-          visible={ytmWebViewOpen}
-          onClose={() => setYtmWebViewOpen(false)}
-        />
-
       {/* App Updates (OTA) */}
       <View style={styles.card}>
         <View style={styles.cardHeader}>
-          <CloudDownload size={18} color={theme.colors.accent.secondary} />
+          <CloudDownload size={18} color={activeTheme.colors.accent.secondary} />
           <Text style={styles.cardTitle}>App Updates (OTA)</Text>
         </View>
         <View style={styles.diagGrid}>
@@ -449,7 +543,14 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           )}
         </Pressable>
       </View>
-    </ScrollView>
+
+      </ScrollView>
+
+      <YTMAuthWebViewModal
+        visible={ytmWebViewOpen}
+        onClose={() => setYtmWebViewOpen(false)}
+      />
+    </View>
   );
 };
 
@@ -457,6 +558,13 @@ const styles = StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: theme.colors.bg.base,
+  },
+  scroll: {
+    flex: 1,
+  },
+  scrollContent: {
+    paddingHorizontal: 18,
+    paddingTop: 4,
   },
   title: {
     color: theme.colors.text.primary,
@@ -466,7 +574,8 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    marginBottom: 16,
+    paddingHorizontal: 18,
+    paddingBottom: 12,
   },
   closeBtn: {
     width: 36,
@@ -621,5 +730,38 @@ const styles = StyleSheet.create({
     color: theme.colors.text.primary,
     fontSize: 13,
     fontWeight: "600",
+  },
+  themeGrid: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 10,
+  },
+  themeTile: {
+    width: "48%",
+    borderRadius: theme.radius.md,
+    padding: 12,
+    borderWidth: 1.5,
+  },
+  themeSwatchRow: {
+    flexDirection: "row",
+    gap: 6,
+    marginBottom: 8,
+  },
+  themeSwatchDot: {
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.18)",
+  },
+  themeName: {
+    color: theme.colors.text.primary,
+    fontSize: 13,
+    fontWeight: "700",
+  },
+  themeSub: {
+    color: theme.colors.text.secondary,
+    fontSize: 11,
+    marginTop: 2,
   },
 });

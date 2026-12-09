@@ -371,6 +371,10 @@ def test_backend_gui_and_admin_overview(client: TestClient):
     assert css_res.status_code == 200
     js_res = client.get("/static/app.js")
     assert js_res.status_code == 200
+    logo_res = client.get("/static/logo.svg")
+    assert logo_res.status_code == 200
+    fav_res = client.get("/favicon.ico")
+    assert fav_res.status_code == 200
 
     # First user is admin and can access /api/admin/overview
     admin_reg = client.post(
@@ -412,4 +416,190 @@ def test_backend_gui_and_admin_overview(client: TestClient):
     assert clear_res.status_code == 204
     after_clear = client.get("/api/admin/logs", headers=admin_headers).json()
     assert after_clear["buffer_size"] == 0
+
+
+def test_ytm_playlist_detail_normalization_and_ytdlp_fallback(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    reg = client.post(
+        "/auth/register",
+        json={"username": "pltester", "password": "plpassword"},
+    )
+    assert reg.status_code == 201
+    headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+
+    seen_calls: list[tuple[str, int | None]] = []
+
+    class _FakeYTM:
+        def get_playlist(self, playlist_id: str, limit: int | None = 100):
+            seen_calls.append((playlist_id, limit))
+            if playlist_id == "PL_FAILS_YTM":
+                raise RuntimeError("browse rejected")
+            return {
+                "title": "All Tracks",
+                "tracks": [
+                    {
+                        "videoId": "vid001",
+                        "title": "Song One",
+                        "artists": [{"name": "Artist A"}],
+                        "duration_seconds": 180,
+                    }
+                ],
+            }
+
+    class _FakeYDL:
+        def __init__(self, _opts):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def extract_info(self, _url: str, download: bool = False):
+            assert download is False
+            return {
+                "title": "YouTube Fallback Playlist",
+                "entries": [
+                    {
+                        "id": "ytVid99",
+                        "title": "YT Track",
+                        "uploader": "YT Channel",
+                        "duration": 215,
+                    }
+                ],
+            }
+
+    client.app.state.ytm._ytmusic = _FakeYTM()
+    monkeypatch.setattr("app.services.ytm_service.YoutubeDL", _FakeYDL)
+
+    # VL prefix is stripped and limit=None is passed to load all tracks
+    res_vl = client.get("/api/ytm/playlists/VLPL_FULL_LIST", headers=headers)
+    assert res_vl.status_code == 200
+    body_vl = res_vl.json()
+    assert body_vl["playlist_id"] == "PL_FULL_LIST"
+    assert body_vl["track_count"] == 1
+    assert seen_calls[0] == ("PL_FULL_LIST", None)
+
+    # Falls back to yt-dlp when ytmusicapi fails on a playlist ID
+    res_fb = client.get("/api/ytm/playlists/PL_FAILS_YTM", headers=headers)
+    assert res_fb.status_code == 200
+    body_fb = res_fb.json()
+    assert body_fb["title"] == "YouTube Fallback Playlist"
+    assert body_fb["tracks"][0]["video_id"] == "ytVid99"
+    assert body_fb["tracks"][0]["artist"] == "YT Channel"
+
+
+def test_tunnel_sync_publishes_to_discovery_worker(tmp_path: Path):
+    import asyncio
+    import httpx
+    from app.services.tunnel_sync import TunnelSyncService
+
+    published: list[dict] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/_update":
+            published.append(
+                {
+                    "auth": request.headers.get("Authorization"),
+                    "body": request.read().decode("utf-8"),
+                }
+            )
+            return httpx.Response(200, json={"ok": True})
+        return httpx.Response(404)
+
+    settings = Settings(
+        PORT=2000,
+        JWT_SECRET="test-secret-key-with-more-than-32-characters",
+        MUSIC_DIR=tmp_path / "music",
+        CONFIG_DIR=tmp_path / "config",
+        DOWNLOADS_DIR=tmp_path / "downloads",
+        CF_DISCOVERY_URL="https://kuro-music.example.workers.dev",
+        CF_DISCOVERY_SECRET="super-secret-token",
+    )
+    svc = TunnelSyncService(settings)
+
+    async def _run():
+        transport = httpx.MockTransport(_handler)
+        async with httpx.AsyncClient(transport=transport) as mock_client:
+            await svc._publish_if_needed(mock_client, "https://sample-abc.trycloudflare.com")
+            # Second call with same URL should be deduplicated
+            await svc._publish_if_needed(mock_client, "https://sample-abc.trycloudflare.com")
+
+    asyncio.run(_run())
+    assert len(published) == 1
+    assert published[0]["auth"] == "Bearer super-secret-token"
+    assert "https://sample-abc.trycloudflare.com" in published[0]["body"]
+    assert svc.status_dict()["discovery_url"] == "https://kuro-music.example.workers.dev"
+
+
+def test_ytm_browser_auth_payload_enables_ytmusic_browser_mode():
+    import json
+    from ytmusicapi import YTMusic
+    from ytmusicapi.auth.types import AuthType
+    from app.models import YTMAuthConnectRequest
+    from app.services.ytm_service import build_browser_auth_payload
+
+    payload = build_browser_auth_payload(
+        YTMAuthConnectRequest(cookies="SAPISID=test_sapisid_value; SID=test_sid_value")
+    )
+    assert payload["Authorization"].startswith("SAPISIDHASH ")
+    assert payload["X-Origin"] == "https://music.youtube.com"
+    assert "__Secure-3PAPISID=test_sapisid_value" in payload["Cookie"]
+
+    ytm = YTMusic(auth=json.dumps(payload))
+    assert ytm.auth_type == AuthType.BROWSER
+    assert ytm.sapisid == "test_sapisid_value"
+
+
+def test_hd_cover_upgrade_and_per_account_track_removal(client: TestClient):
+    from PIL import Image
+    from app.services.library_scanner import _save_webp_cover
+    from app.services.ytm_service import upgrade_hd_cover_url
+
+    assert (
+        upgrade_hd_cover_url("https://lh3.googleusercontent.com/abc=w120-h120-l90-rj")
+        == "https://lh3.googleusercontent.com/abc=w1200-h1200-l90-rj"
+    )
+
+    # Save 1400x1400 source image -> WebP full should scale to 1200x1200 (not 640x640)
+    buf = io.BytesIO()
+    Image.new("RGB", (1400, 1400), color=(56, 189, 248)).save(buf, format="PNG")
+    covers_dir = client.app.dependency_overrides[get_settings]().covers_dir
+    chash = _save_webp_cover(buf.getvalue(), covers_dir)
+    assert chash is not None
+    with Image.open(covers_dir / f"{chash}.webp") as out_img:
+        assert out_img.size == (1200, 1200)
+
+    # First user = admin, second user = standard user
+    admin_reg = client.post("/auth/register", json={"username": "admin", "password": "adminpassword"})
+    admin_headers = {"Authorization": f"Bearer {admin_reg.json()['access_token']}"}
+
+    inv = client.post("/auth/invites", json={"expires_hours": 12}, headers=admin_headers)
+    user_reg = client.post(
+        "/auth/register",
+        json={"username": "alice", "password": "alicepassword", "invite_code": inv.json()["code"]},
+    )
+    user_headers = {"Authorization": f"Bearer {user_reg.json()['access_token']}"}
+
+    tracks = client.get("/api/library/tracks", headers=user_headers).json()
+    assert len(tracks) == 1
+    tid = tracks[0]["id"]
+
+    # Non-admin removes shared track -> hidden for alice, still visible for admin & file kept
+    rem_user = client.delete(f"/api/library/tracks/{tid}", headers=user_headers)
+    assert rem_user.status_code == 200
+    assert rem_user.json()["file_deleted"] is False
+    assert client.get("/api/library/tracks", headers=user_headers).json() == []
+    assert len(client.get("/api/library/tracks", headers=admin_headers).json()) == 1
+
+    # Admin removes track -> deleted from server & disk
+    rem_admin = client.delete(f"/api/library/tracks/{tid}", headers=admin_headers)
+    assert rem_admin.status_code == 200
+    assert rem_admin.json()["file_deleted"] is True
+    assert client.get("/api/library/tracks", headers=admin_headers).json() == []
+
+
+
 
