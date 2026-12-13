@@ -2,6 +2,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import type { AmbientPalette, AppThemeId } from "../theme/tokens";
+import type { YTMDirectSession } from "../services/ytmDirect";
 import type {
   DownloadedTrackRecord,
   JamRoomState,
@@ -9,6 +10,13 @@ import type {
   ServerProfile,
   UnifiedTrack,
 } from "../types/music";
+
+export interface LocalPlaylistRecord {
+  id: string;
+  name: string;
+  tracks: UnifiedTrack[];
+  createdAt: string;
+}
 
 interface AppState {
   profiles: ServerProfile[];
@@ -26,6 +34,11 @@ interface AppState {
 
   ytmConnected: boolean;
   ytmAccountLabel: string | null;
+  ytmSession: YTMDirectSession | null;
+
+  localPlaylists: LocalPlaylistRecord[];
+  localFavorites: Record<string, UnifiedTrack>;
+  localHistory: UnifiedTrack[];
 
   downloads: Record<string, DownloadedTrackRecord>;
   downloadProgress: Record<string, number>;
@@ -52,6 +65,15 @@ interface AppState {
   setThemeId: (themeId: AppThemeId) => void;
   setDynamicAlbumGlow: (enabled: boolean) => void;
   setYtmAuthState: (connected: boolean, label?: string | null) => void;
+  setYtmSession: (session: YTMDirectSession | null) => void;
+
+  // Standalone local library actions
+  createLocalPlaylist: (name: string) => LocalPlaylistRecord;
+  addTrackToLocalPlaylist: (playlistId: string, track: UnifiedTrack) => void;
+  removeTrackFromLocalPlaylist: (playlistId: string, trackKey: string) => void;
+  deleteLocalPlaylist: (playlistId: string) => void;
+  toggleLocalFavorite: (track: UnifiedTrack) => boolean;
+  recordLocalPlay: (track: UnifiedTrack) => void;
 
   // Offline download actions
   setDownloadProgress: (key: string, progress: number | null) => void;
@@ -84,6 +106,11 @@ export const useAppStore = create<AppState>()(
 
       ytmConnected: false,
       ytmAccountLabel: null,
+      ytmSession: null,
+
+      localPlaylists: [],
+      localFavorites: {},
+      localHistory: [],
 
       downloads: {},
       downloadProgress: {},
@@ -149,6 +176,69 @@ export const useAppStore = create<AppState>()(
       setDynamicAlbumGlow: (dynamicAlbumGlow) => set({ dynamicAlbumGlow }),
       setYtmAuthState: (ytmConnected, ytmAccountLabel = null) =>
         set({ ytmConnected, ytmAccountLabel }),
+      setYtmSession: (ytmSession) =>
+        set({
+          ytmSession,
+          ytmConnected: Boolean(ytmSession),
+          ytmAccountLabel: ytmSession?.accountLabel ?? null,
+        }),
+
+      createLocalPlaylist: (name) => {
+        const record: LocalPlaylistRecord = {
+          id: `local-pl-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          name: name.trim(),
+          tracks: [],
+          createdAt: new Date().toISOString(),
+        };
+        set((state) => ({ localPlaylists: [record, ...state.localPlaylists] }));
+        return record;
+      },
+
+      addTrackToLocalPlaylist: (playlistId, track) =>
+        set((state) => ({
+          localPlaylists: state.localPlaylists.map((pl) => {
+            if (pl.id !== playlistId) return pl;
+            if (pl.tracks.some((t) => t.key === track.key)) return pl;
+            return { ...pl, tracks: [...pl.tracks, track] };
+          }),
+        })),
+
+      removeTrackFromLocalPlaylist: (playlistId, trackKey) =>
+        set((state) => ({
+          localPlaylists: state.localPlaylists.map((pl) =>
+            pl.id === playlistId
+              ? { ...pl, tracks: pl.tracks.filter((t) => t.key !== trackKey) }
+              : pl
+          ),
+        })),
+
+      deleteLocalPlaylist: (playlistId) =>
+        set((state) => ({
+          localPlaylists: state.localPlaylists.filter((pl) => pl.id !== playlistId),
+        })),
+
+      toggleLocalFavorite: (track) => {
+        let nextFav = false;
+        set((state) => {
+          const exists = Boolean(state.localFavorites[track.key]);
+          const next = { ...state.localFavorites };
+          if (exists) {
+            delete next[track.key];
+            nextFav = false;
+          } else {
+            next[track.key] = track;
+            nextFav = true;
+          }
+          return { localFavorites: next };
+        });
+        return nextFav;
+      },
+
+      recordLocalPlay: (track) =>
+        set((state) => {
+          const filtered = state.localHistory.filter((t) => t.key !== track.key);
+          return { localHistory: [track, ...filtered].slice(0, 30) };
+        }),
 
       setDownloadProgress: (key, progress) =>
         set((state) => {
@@ -196,6 +286,10 @@ export const useAppStore = create<AppState>()(
         dynamicAlbumGlow: state.dynamicAlbumGlow,
         ytmConnected: state.ytmConnected,
         ytmAccountLabel: state.ytmAccountLabel,
+        ytmSession: state.ytmSession,
+        localPlaylists: state.localPlaylists,
+        localFavorites: state.localFavorites,
+        localHistory: state.localHistory,
         downloads: state.downloads,
       }),
     }

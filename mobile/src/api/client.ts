@@ -1,4 +1,6 @@
 import axios, { AxiosError, InternalAxiosRequestConfig } from "axios";
+import { isStandaloneYtm } from "../config/variant";
+import { ytmDirect } from "../services/ytmDirect";
 import { getActiveProfile, useAppStore } from "../store/useAppStore";
 import type {
   DownloadJobDTO,
@@ -205,6 +207,32 @@ export function buildStreamUrl(track: UnifiedTrack, quality: QualityPreset): str
   throw new Error("Track is missing streamable identifier");
 }
 
+export interface ResolvedPlaybackStream {
+  url: string;
+  headers?: Record<string, string>;
+  userAgent?: string;
+  contentType?: string;
+}
+
+export async function resolvePlaybackStream(
+  track: UnifiedTrack,
+  quality: QualityPreset
+): Promise<ResolvedPlaybackStream> {
+  if (isStandaloneYtm) {
+    if (!track.ytmVideoId) {
+      throw new Error("Track is missing YouTube Music video ID");
+    }
+    const stream = await ytmDirect.resolveAudioStream(track.ytmVideoId);
+    return {
+      url: stream.url,
+      headers: stream.headers,
+      userAgent: stream.headers["User-Agent"],
+      contentType: stream.mimeType.split(";")[0]?.trim(),
+    };
+  }
+  return { url: buildStreamUrl(track, quality) };
+}
+
 /**
  * Shared Axios instance with dynamic baseURL and single-flight JWT refresh interceptor.
  */
@@ -332,6 +360,7 @@ export const kuroApi = {
     limit?: number;
     offset?: number;
   }): Promise<UnifiedTrack[]> {
+    if (isStandaloneYtm) return [];
     const res = await apiClient.get<ServerTrackDTO[]>("/api/library/tracks", { params });
     const base = getActiveProfile()?.url;
     return res.data.map((t) => mapServerTrackToUnified(t, base));
@@ -364,6 +393,14 @@ export const kuroApi = {
   },
 
   async searchYTM(query: string, limit = 20): Promise<UnifiedTrack[]> {
+    if (isStandaloneYtm) {
+      const items = await ytmDirect.searchSongs(
+        query,
+        limit,
+        useAppStore.getState().ytmSession
+      );
+      return items.map(mapYTMTrackToUnified);
+    }
     const res = await apiClient.get<YTMTrackDTO[]>("/api/ytm/search", {
       params: { q: query, limit },
     });
@@ -381,6 +418,24 @@ export const kuroApi = {
   },
 
   async getPlayHistory(limit = 20): Promise<PlayHistoryDTO[]> {
+    if (isStandaloneYtm) {
+      const nowIso = new Date().toISOString();
+      return useAppStore
+        .getState()
+        .localHistory.slice(0, limit)
+        .map((t, idx) => ({
+          id: idx + 1,
+          source_type: t.sourceType,
+          track_id: t.trackId ?? null,
+          ytm_video_id: t.ytmVideoId ?? null,
+          title: t.title,
+          artist: t.artist,
+          album: t.album,
+          duration: t.duration,
+          cover_url: t.coverUrl ?? null,
+          played_at: nowIso,
+        }));
+    }
     const res = await apiClient.get<PlayHistoryDTO[]>("/api/me/history", {
       params: { limit },
     });
@@ -388,6 +443,10 @@ export const kuroApi = {
   },
 
   async recordPlay(track: UnifiedTrack): Promise<void> {
+    if (isStandaloneYtm) {
+      useAppStore.getState().recordLocalPlay(track);
+      return;
+    }
     await apiClient.post("/api/me/history", {
       source_type: track.sourceType,
       track_id: track.trackId ?? null,
@@ -401,6 +460,9 @@ export const kuroApi = {
   },
 
   async toggleFavorite(track: UnifiedTrack): Promise<{ favorited: boolean }> {
+    if (isStandaloneYtm) {
+      return { favorited: useAppStore.getState().toggleLocalFavorite(track) };
+    }
     const res = await apiClient.post<{ favorited: boolean }>("/api/me/favorites/toggle", {
       source_type: track.sourceType,
       track_id: track.trackId ?? null,
@@ -415,16 +477,78 @@ export const kuroApi = {
   },
 
   async getPlaylists(): Promise<PlaylistDTO[]> {
+    if (isStandaloneYtm) {
+      return useAppStore.getState().localPlaylists.map((pl) => ({
+        id: pl.id,
+        user_id: "local",
+        name: pl.name,
+        description: "Local YouTube Music playlist",
+        is_public: false,
+        item_count: pl.tracks.length,
+        cover_urls: pl.tracks
+          .map((t) => t.coverUrl)
+          .filter((u): u is string => Boolean(u))
+          .slice(0, 4),
+        created_at: pl.createdAt,
+        updated_at: pl.createdAt,
+      }));
+    }
     const res = await apiClient.get<PlaylistDTO[]>("/api/me/playlists");
     return res.data;
   },
 
   async getPlaylistDetail(playlistId: string): Promise<PlaylistDetailDTO> {
+    if (isStandaloneYtm) {
+      const pl = useAppStore.getState().localPlaylists.find((p) => p.id === playlistId);
+      if (!pl) throw new Error("Playlist not found");
+      return {
+        id: pl.id,
+        user_id: "local",
+        name: pl.name,
+        description: "Local YouTube Music playlist",
+        is_public: false,
+        item_count: pl.tracks.length,
+        cover_urls: pl.tracks
+          .map((t) => t.coverUrl)
+          .filter((u): u is string => Boolean(u))
+          .slice(0, 4),
+        created_at: pl.createdAt,
+        updated_at: pl.createdAt,
+        items: pl.tracks.map((t, idx) => ({
+          id: `${pl.id}-${idx}`,
+          playlist_id: pl.id,
+          position: idx,
+          source_type: t.sourceType,
+          track_id: t.trackId ?? null,
+          ytm_video_id: t.ytmVideoId ?? null,
+          title: t.title,
+          artist: t.artist,
+          album: t.album,
+          duration: t.duration,
+          cover_url: t.coverUrl ?? null,
+          added_at: pl.createdAt,
+        })),
+      };
+    }
     const res = await apiClient.get<PlaylistDetailDTO>(`/api/me/playlists/${playlistId}`);
     return res.data;
   },
 
   async createPlaylist(name: string, description = ""): Promise<PlaylistDTO> {
+    if (isStandaloneYtm) {
+      const pl = useAppStore.getState().createLocalPlaylist(name);
+      return {
+        id: pl.id,
+        user_id: "local",
+        name: pl.name,
+        description: description || "Local YouTube Music playlist",
+        is_public: false,
+        item_count: 0,
+        cover_urls: [],
+        created_at: pl.createdAt,
+        updated_at: pl.createdAt,
+      };
+    }
     const res = await apiClient.post<PlaylistDTO>("/api/me/playlists", {
       name,
       description,
@@ -433,6 +557,10 @@ export const kuroApi = {
   },
 
   async addTrackToPlaylist(playlistId: string, track: UnifiedTrack): Promise<void> {
+    if (isStandaloneYtm) {
+      useAppStore.getState().addTrackToLocalPlaylist(playlistId, track);
+      return;
+    }
     await apiClient.post(`/api/me/playlists/${playlistId}/items`, {
       source_type: track.sourceType,
       track_id: track.trackId ?? null,
@@ -459,30 +587,54 @@ export const kuroApi = {
   },
 
   async getYtmAuthStatus(): Promise<YTMAuthStatusDTO> {
+    if (isStandaloneYtm) {
+      const s = useAppStore.getState().ytmSession;
+      return {
+        connected: Boolean(s),
+        account_label: s?.accountLabel ?? null,
+        updated_at: s?.updatedAt ?? null,
+      };
+    }
     const res = await apiClient.get<YTMAuthStatusDTO>("/api/user/ytm-auth");
     return res.data;
   },
 
   async disconnectYtmAuth(): Promise<void> {
+    if (isStandaloneYtm) {
+      useAppStore.getState().setYtmSession(null);
+      return;
+    }
     await apiClient.delete("/api/user/ytm-auth");
   },
 
   async getYtmHome(): Promise<YTMHomeHubDTO> {
+    if (isStandaloneYtm) {
+      return ytmDirect.getHomeHub(useAppStore.getState().ytmSession);
+    }
     const res = await apiClient.get<YTMHomeHubDTO>("/api/ytm/home");
     return res.data;
   },
 
   async getYtmMoodPlaylists(params: string): Promise<YTMPlaylistSummaryDTO[]> {
+    if (isStandaloneYtm) {
+      return ytmDirect.getMoodPlaylists(params, useAppStore.getState().ytmSession);
+    }
     const res = await apiClient.get<YTMPlaylistSummaryDTO[]>(`/api/ytm/moods/${encodeURIComponent(params)}`);
     return res.data;
   },
 
   async getYtmLibrary(): Promise<YTMLibraryDTO> {
+    if (isStandaloneYtm) {
+      return ytmDirect.getUserLibrary(useAppStore.getState().ytmSession);
+    }
     const res = await apiClient.get<YTMLibraryDTO>("/api/ytm/library");
     return res.data;
   },
 
   async getYtmPlaylistDetail(playlistId: string): Promise<YTMPlaylistDetailDTO> {
+    if (isStandaloneYtm) {
+      return ytmDirect.getPlaylistDetail(playlistId, useAppStore.getState().ytmSession);
+    }
     const res = await apiClient.get<YTMPlaylistDetailDTO>(
       `/api/ytm/playlists/${encodeURIComponent(playlistId)}`
     );
@@ -505,6 +657,10 @@ export const kuroApi = {
     videoId: string,
     rating: "LIKE" | "DISLIKE" | "INDIFFERENT"
   ): Promise<void> {
+    if (isStandaloneYtm) {
+      await ytmDirect.rateSong(videoId, rating, useAppStore.getState().ytmSession);
+      return;
+    }
     await apiClient.post(`/api/ytm/rate/${videoId}`, { rating });
   },
 

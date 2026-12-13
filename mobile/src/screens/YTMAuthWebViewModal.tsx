@@ -1,17 +1,15 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
   Modal,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { CheckCircle2, ClipboardPaste, Globe, Lock, RotateCcw, X } from "lucide-react-native";
+import { CheckCircle2, Lock, RotateCcw, X } from "lucide-react-native";
 import { WebView, WebViewMessageEvent } from "react-native-webview";
 import {
   clearNativeWebViewCookies,
@@ -19,6 +17,8 @@ import {
   hasNativeCookieBridge,
 } from "../../modules/kuro-cookie-bridge";
 import { kuroApi } from "../api/client";
+import { isStandaloneYtm } from "../config/variant";
+import { ytmDirect } from "../services/ytmDirect";
 import { useAppStore } from "../store/useAppStore";
 import { theme, useTheme } from "../theme/tokens";
 
@@ -28,11 +28,14 @@ interface YTMAuthWebViewModalProps {
   onConnected?: () => void;
 }
 
+const GOOGLE_SIGNIN_URL =
+  "https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&passive=true&continue=https%3A%2F%2Fmusic.youtube.com%2F&hl=en";
+
 const CAPTURE_SESSION_JS = `
   (function() {
     try {
       var c = document.cookie || '';
-      var hasAuth = c.indexOf('SAPISID=') !== -1 || c.indexOf('__Secure-3PAPISID=') !== -1 || c.indexOf('SID=') !== -1;
+      var hasSapisid = c.indexOf('SAPISID=') !== -1 || c.indexOf('__Secure-3PAPISID=') !== -1;
       var loggedIn = false;
       var authUser = '0';
       if (window.ytcfg && typeof window.ytcfg.get === 'function') {
@@ -44,7 +47,7 @@ const CAPTURE_SESSION_JS = `
       }
       window.ReactNativeWebView.postMessage(JSON.stringify({
         type: 'kuro_ytm_session',
-        hasAuth: hasAuth || loggedIn,
+        hasAuth: hasSapisid || loggedIn,
         loggedIn: loggedIn,
         authUser: authUser,
         cookies: c,
@@ -56,7 +59,7 @@ const CAPTURE_SESSION_JS = `
   true;
 `;
 
-function mergeCookieStrings(...sources: (string | null | undefined)[]): string {
+function mergeSessionHeaders(...sources: (string | null | undefined)[]): string {
   const map = new Map<string, string>();
   for (const src of sources) {
     if (!src) continue;
@@ -76,18 +79,11 @@ function mergeCookieStrings(...sources: (string | null | undefined)[]): string {
     .join("; ");
 }
 
-function parseManualInput(raw: string): { cookies: string; authUser: string } {
-  const trimmed = raw.trim();
-  let authUser = "0";
-  const authMatch = trimmed.match(/x-goog-authuser:\s*([^\r\n]+)/i);
-  if (authMatch?.[1]) {
-    authUser = authMatch[1].trim();
-  }
-  const cookieHeaderMatch = trimmed.match(/(?:^|\n)\s*cookie:\s*([^\r\n]+)/i);
-  if (cookieHeaderMatch?.[1]) {
-    return { cookies: cookieHeaderMatch[1].trim(), authUser };
-  }
-  return { cookies: trimmed, authUser };
+function hasCompleteAuthTokens(raw: string): boolean {
+  const hasSapisid =
+    /(?:^|;\s*)(?:__Secure-3PAPISID|SAPISID|__Secure-1PAPISID)=/.test(raw);
+  const hasSid = /(?:^|;\s*)(?:__Secure-3PSID|SID|HSID|SSID)=/.test(raw);
+  return hasSapisid && hasSid;
 }
 
 export const YTMAuthWebViewModal: React.FC<YTMAuthWebViewModalProps> = ({
@@ -98,56 +94,102 @@ export const YTMAuthWebViewModal: React.FC<YTMAuthWebViewModalProps> = ({
   const activeTheme = useTheme();
   const webViewRef = useRef<WebView>(null);
   const setYtmAuthState = useAppStore((s) => s.setYtmAuthState);
+  const setYtmSession = useAppStore((s) => s.setYtmSession);
 
-  const [mode, setMode] = useState<"webview" | "paste">("webview");
-  const [detectedCookies, setDetectedCookies] = useState<string | null>(null);
   const [detectedUA, setDetectedUA] = useState<string | undefined>(undefined);
   const [detectedAuthUser, setDetectedAuthUser] = useState<string>("0");
-  const [manualInput, setManualInput] = useState("");
+  const [webSourceUrl, setWebSourceUrl] = useState<string>(GOOGLE_SIGNIN_URL);
   const [saving, setSaving] = useState(false);
+  const [sessionReady, setSessionReady] = useState(false);
 
-  const submitCookies = async (cookies: string, userAgent?: string, authUser = "0") => {
+  const lastAttemptedTokenRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!visible) {
+      lastAttemptedTokenRef.current = null;
+      setSaving(false);
+      setSessionReady(false);
+    }
+  }, [visible]);
+
+  const completeConnection = async (
+    mergedTokens: string,
+    userAgent?: string,
+    authUser = "0",
+    silentOnFailure = false
+  ) => {
     if (saving) return;
     setSaving(true);
     try {
-      const status = await kuroApi.connectYtmAuth(cookies, userAgent, authUser);
-      setYtmAuthState(status.connected, status.account_label);
-      Alert.alert(
-        "YouTube Music Connected",
-        `Synced account: ${status.account_label ?? "Google Account"}`
-      );
+      let accountLabel = "YouTube Music Account";
+      if (isStandaloneYtm) {
+        const res = await ytmDirect.connectAccount(mergedTokens, userAgent, authUser);
+        setYtmSession(res.session);
+        accountLabel = res.status.account_label ?? accountLabel;
+      } else {
+        const status = await kuroApi.connectYtmAuth(mergedTokens, userAgent, authUser);
+        setYtmAuthState(status.connected, status.account_label);
+        accountLabel = status.account_label ?? accountLabel;
+      }
+
+      if (!mountedRef.current) return;
+      setSessionReady(true);
+      Alert.alert("YouTube Music Connected", `Signed in as ${accountLabel}`);
       onConnected?.();
       onClose();
     } catch (err: unknown) {
-      const msg =
-        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ??
-        "Could not validate session cookies. Make sure you finished signing in.";
-      Alert.alert("Sync Failed", msg);
+      if (!silentOnFailure && mountedRef.current) {
+        const apiDetail = (err as { response?: { data?: { detail?: string } } })?.response
+          ?.data?.detail;
+        const msg =
+          apiDetail ??
+          (err instanceof Error
+            ? err.message
+            : "Please finish signing into your Google account and try again.");
+        Alert.alert("Sign-In Incomplete", msg);
+      }
     } finally {
-      setSaving(false);
+      if (mountedRef.current) {
+        setSaving(false);
+      }
     }
   };
 
-  const handleSyncFromWebView = async () => {
-    setSaving(true);
-    try {
-      const nativeYtm = await getNativeWebViewCookies("https://music.youtube.com");
-      const nativeYt = await getNativeWebViewCookies("https://www.youtube.com");
-      const merged = mergeCookieStrings(nativeYt, nativeYtm, detectedCookies);
-      if (!merged) {
-        setSaving(false);
-        webViewRef.current?.injectJavaScript(CAPTURE_SESSION_JS);
+  const tryCaptureAndConnect = async (
+    fallbackInline = "",
+    ua?: string,
+    authUser = "0",
+    silentOnFailure = true
+  ) => {
+    if (saving || !visible) return;
+    const nativeYtm = await getNativeWebViewCookies("https://music.youtube.com");
+    const nativeYt = await getNativeWebViewCookies("https://www.youtube.com");
+    const merged = mergeSessionHeaders(nativeYt, nativeYtm, fallbackInline);
+
+    if (!merged || !hasCompleteAuthTokens(merged)) {
+      if (!silentOnFailure) {
         Alert.alert(
           "Sign In Required",
-          "Finish signing into your Google account on music.youtube.com first, then tap Sync Now."
+          "Complete Google sign-in above first, then tap Connect."
         );
-        return;
       }
-      setSaving(false);
-      await submitCookies(merged, detectedUA, detectedAuthUser);
-    } catch {
-      setSaving(false);
+      return;
     }
+
+    if (silentOnFailure && lastAttemptedTokenRef.current === merged) {
+      return;
+    }
+    lastAttemptedTokenRef.current = merged;
+    setSessionReady(true);
+    await completeConnection(merged, ua ?? detectedUA, authUser, silentOnFailure);
   };
 
   const handleMessage = async (event: WebViewMessageEvent) => {
@@ -155,31 +197,35 @@ export const YTMAuthWebViewModal: React.FC<YTMAuthWebViewModalProps> = ({
       const msg = JSON.parse(event.nativeEvent.data) as {
         type?: string;
         hasAuth?: boolean;
+        loggedIn?: boolean;
         authUser?: string;
         cookies?: string;
         userAgent?: string;
+        url?: string;
       };
-      if (msg.type === "kuro_ytm_session") {
-        if (msg.userAgent) setDetectedUA(msg.userAgent);
-        if (msg.authUser) setDetectedAuthUser(msg.authUser);
+      if (msg.type !== "kuro_ytm_session") return;
+      if (msg.userAgent) setDetectedUA(msg.userAgent);
+      if (msg.authUser) setDetectedAuthUser(msg.authUser);
 
-        if (msg.hasAuth) {
-          const nativeYtm = await getNativeWebViewCookies("https://music.youtube.com");
-          const merged = mergeCookieStrings(nativeYtm, msg.cookies);
-          if (merged) {
-            setDetectedCookies(merged);
-          }
-        }
+      const isOnYtm = (msg.url ?? "").startsWith("https://music.youtube.com");
+      if (isOnYtm && (msg.loggedIn || msg.hasAuth)) {
+        await tryCaptureAndConnect(
+          msg.cookies ?? "",
+          msg.userAgent,
+          msg.authUser ?? "0",
+          true
+        );
       }
     } catch {
       // Ignore unrelated WebView messages
     }
   };
 
-  const handleClearSession = async () => {
-    setDetectedCookies(null);
+  const handleResetSignIn = async () => {
+    lastAttemptedTokenRef.current = null;
+    setSessionReady(false);
     await clearNativeWebViewCookies();
-    webViewRef.current?.reload();
+    setWebSourceUrl(`${GOOGLE_SIGNIN_URL}&_r=${Date.now()}`);
   };
 
   const nativeReady = hasNativeCookieBridge();
@@ -193,125 +239,71 @@ export const YTMAuthWebViewModal: React.FC<YTMAuthWebViewModalProps> = ({
           </Pressable>
           <View style={styles.titleRow}>
             <Lock size={14} color={theme.colors.accent.success} />
-            <Text style={styles.title}>Connect YouTube Music</Text>
+            <Text style={styles.title}>Sign in to YouTube Music</Text>
           </View>
           <View style={styles.headerRight}>
+            <Pressable onPress={handleResetSignIn} hitSlop={10} style={styles.iconBtn}>
+              <RotateCcw size={17} color={theme.colors.text.secondary} />
+            </Pressable>
             <Pressable
-              onPress={() => setMode((m) => (m === "webview" ? "paste" : "webview"))}
-              hitSlop={10}
-              style={styles.iconBtn}
+              onPress={() => tryCaptureAndConnect("", detectedUA, detectedAuthUser, false)}
+              disabled={saving}
+              style={[
+                styles.syncBtn,
+                sessionReady && { backgroundColor: theme.colors.accent.success },
+              ]}
             >
-              {mode === "webview" ? (
-                <ClipboardPaste size={18} color={theme.colors.text.secondary} />
+              {saving ? (
+                <ActivityIndicator size="small" color={theme.colors.bg.base} />
               ) : (
-                <Globe size={18} color={theme.colors.text.secondary} />
+                <Text style={styles.syncBtnText}>Connect</Text>
               )}
             </Pressable>
-            {mode === "webview" && (
-              <>
-                <Pressable onPress={handleClearSession} hitSlop={10} style={styles.iconBtn}>
-                  <RotateCcw size={17} color={theme.colors.text.secondary} />
-                </Pressable>
-                <Pressable
-                  onPress={handleSyncFromWebView}
-                  disabled={saving}
-                  style={[
-                    styles.syncBtn,
-                    detectedCookies && { backgroundColor: theme.colors.accent.success },
-                  ]}
-                >
-                  {saving ? (
-                    <ActivityIndicator size="small" color={theme.colors.bg.base} />
-                  ) : (
-                    <Text style={styles.syncBtnText}>
-                      {detectedCookies ? "Sync Now" : "Check"}
-                    </Text>
-                  )}
-                </Pressable>
-              </>
-            )}
           </View>
         </View>
 
-        {mode === "webview" ? (
-          <>
-            {!nativeReady && (
-              <View style={[styles.banner, { backgroundColor: "rgba(245, 158, 11, 0.14)" }]}>
-                <Text style={[styles.bannerText, { color: theme.colors.accent.warning }]}>
-                  Install the latest preview APK for native HttpOnly cookie sync, or tap the paste icon above to paste cookies from browser DevTools.
-                </Text>
-              </View>
-            )}
-
-            {detectedCookies && (
-              <View style={styles.banner}>
-                <CheckCircle2 size={16} color={theme.colors.accent.success} />
-                <Text style={styles.bannerText}>
-                  Google session detected! Tap &ldquo;Sync Now&rdquo; to save encrypted credentials on your server.
-                </Text>
-              </View>
-            )}
-
-            <WebView
-              ref={webViewRef}
-              source={{ uri: "https://music.youtube.com" }}
-              sharedCookiesEnabled
-              thirdPartyCookiesEnabled
-              domStorageEnabled
-              javaScriptEnabled
-              injectedJavaScript={CAPTURE_SESSION_JS}
-              onNavigationStateChange={() => {
-                webViewRef.current?.injectJavaScript(CAPTURE_SESSION_JS);
-              }}
-              onLoadEnd={() => {
-                webViewRef.current?.injectJavaScript(CAPTURE_SESSION_JS);
-              }}
-              onMessage={handleMessage}
-              style={{ flex: 1, backgroundColor: activeTheme.colors.bg.base }}
-            />
-          </>
-        ) : (
-          <ScrollView contentContainerStyle={styles.pasteBody} keyboardShouldPersistTaps="handled">
-            <Text style={styles.pasteTitle}>Paste Cookie Header</Text>
-            <Text style={styles.pasteDesc}>
-              Open music.youtube.com in a desktop browser → DevTools → Network → copy the Cookie header (or raw request headers) from any /youtubei/v1 request and paste below.
+        {!nativeReady && (
+          <View style={[styles.banner, { backgroundColor: "rgba(245, 158, 11, 0.14)" }]}>
+            <Text style={[styles.bannerText, { color: theme.colors.accent.warning }]}>
+              Rebuild the app with native modules enabled for automatic 1-click Google sign-in.
             </Text>
-            <TextInput
-              value={manualInput}
-              onChangeText={setManualInput}
-              multiline
-              placeholder="SAPISID=...; HSID=...; SSID=...; __Secure-3PSID=..."
-              placeholderTextColor={theme.colors.text.muted}
-              autoCapitalize="none"
-              autoCorrect={false}
-              style={[
-                styles.pasteInput,
-                {
-                  backgroundColor: activeTheme.colors.bg.elevated,
-                  borderColor: activeTheme.colors.glass.border,
-                },
-              ]}
-            />
-            <Pressable
-              onPress={() => {
-                const parsed = parseManualInput(manualInput);
-                if (!parsed.cookies) {
-                  Alert.alert("Missing Cookies", "Paste your YouTube Music cookie string first.");
-                  return;
-                }
-                submitCookies(parsed.cookies, detectedUA, parsed.authUser);
-              }}
-              disabled={saving}
-              style={[styles.pasteSubmitBtn, { backgroundColor: activeTheme.colors.accent.default }]}
-            >
-              {saving ? (
-                <ActivityIndicator color="#FFFFFF" />
-              ) : (
-                <Text style={styles.pasteSubmitText}>Connect YouTube Music</Text>
-              )}
-            </Pressable>
-          </ScrollView>
+          </View>
         )}
+
+        {(saving || sessionReady) && (
+          <View style={styles.banner}>
+            {saving ? (
+              <ActivityIndicator size="small" color={theme.colors.accent.success} />
+            ) : (
+              <CheckCircle2 size={16} color={theme.colors.accent.success} />
+            )}
+            <Text style={styles.bannerText}>
+              {saving
+                ? "Linking your YouTube Music account..."
+                : "Google account detected! Finishing connection..."}
+            </Text>
+          </View>
+        )}
+
+        <WebView
+          ref={webViewRef}
+          source={{ uri: webSourceUrl }}
+          sharedCookiesEnabled
+          thirdPartyCookiesEnabled
+          domStorageEnabled
+          javaScriptEnabled
+          injectedJavaScript={CAPTURE_SESSION_JS}
+          onNavigationStateChange={(nav) => {
+            if (!nav.loading && nav.url.startsWith("https://music.youtube.com")) {
+              webViewRef.current?.injectJavaScript(CAPTURE_SESSION_JS);
+            }
+          }}
+          onLoadEnd={() => {
+            webViewRef.current?.injectJavaScript(CAPTURE_SESSION_JS);
+          }}
+          onMessage={handleMessage}
+          style={{ flex: 1, backgroundColor: activeTheme.colors.bg.base }}
+        />
       </SafeAreaView>
     </Modal>
   );
@@ -379,40 +371,5 @@ const styles = StyleSheet.create({
     color: theme.colors.accent.success,
     fontSize: 12,
     fontWeight: "600",
-  },
-  pasteBody: {
-    padding: 20,
-    gap: 12,
-  },
-  pasteTitle: {
-    color: theme.colors.text.primary,
-    fontSize: 18,
-    fontWeight: "700",
-  },
-  pasteDesc: {
-    color: theme.colors.text.secondary,
-    fontSize: 13,
-    lineHeight: 19,
-  },
-  pasteInput: {
-    minHeight: 150,
-    borderRadius: theme.radius.md,
-    borderWidth: 1,
-    padding: 12,
-    color: theme.colors.text.primary,
-    fontSize: 12.5,
-    textAlignVertical: "top",
-  },
-  pasteSubmitBtn: {
-    paddingVertical: 14,
-    borderRadius: theme.radius.md,
-    alignItems: "center",
-    justifyContent: "center",
-    marginTop: 6,
-  },
-  pasteSubmitText: {
-    color: "#FFFFFF",
-    fontSize: 14,
-    fontWeight: "700",
   },
 });

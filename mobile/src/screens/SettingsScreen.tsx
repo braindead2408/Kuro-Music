@@ -27,6 +27,7 @@ import {
 } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { kuroApi } from "../api/client";
+import { isStandaloneYtm } from "../config/variant";
 import { offlineManager } from "../services/offlineManager";
 import {
   checkAndFetchOtaUpdate,
@@ -92,7 +93,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const otaMeta = getOtaMetadata();
 
   const loadDiagnostics = useCallback(async () => {
-    if (!profile || offlineOnlyMode) return;
+    if (isStandaloneYtm || !profile || offlineOnlyMode) return;
     setDiagLoading(true);
     try {
       const res = await kuroApi.getHealthAuthenticated();
@@ -269,8 +270,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         </Text>
         <Text style={styles.rowSecondary}>
           {ytmConnected
-            ? "Encrypted session syncs Liked Songs, playlists & two-way edits."
-            : "Sign in via sandboxed WebView to sync private playlists & Liked Music."}
+            ? "Syncs Liked Songs, private playlists, and 1-tap likes."
+            : "1-click Google sign-in to sync private playlists & Liked Music."}
         </Text>
         <View style={{ flexDirection: "row", gap: 8 }}>
           <Pressable
@@ -314,19 +315,21 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       )}
 
       {/* Active Server Profile */}
-      <View style={styles.card}>
-        <View style={styles.cardHeader}>
-          <Server size={18} color={theme.colors.accent.default} />
-          <Text style={styles.cardTitle}>Server Connection</Text>
+      {!isStandaloneYtm && (
+        <View style={styles.card}>
+          <View style={styles.cardHeader}>
+            <Server size={18} color={theme.colors.accent.default} />
+            <Text style={styles.cardTitle}>Server Connection</Text>
+          </View>
+          <Text style={styles.rowPrimary}>{profile?.name ?? "Not connected"}</Text>
+          <Text style={styles.rowSecondary}>
+            {profile ? `${profile.username} • ${profile.url}` : "Tap below to connect"}
+          </Text>
+          <Pressable onPress={onOpenConnect} style={styles.secondaryBtn}>
+            <Text style={styles.secondaryBtnText}>Manage Server Profiles</Text>
+          </Pressable>
         </View>
-        <Text style={styles.rowPrimary}>{profile?.name ?? "Not connected"}</Text>
-        <Text style={styles.rowSecondary}>
-          {profile ? `${profile.username} • ${profile.url}` : "Tap below to connect"}
-        </Text>
-        <Pressable onPress={onOpenConnect} style={styles.secondaryBtn}>
-          <Text style={styles.secondaryBtnText}>Manage Server Profiles</Text>
-        </Pressable>
-      </View>
+      )}
 
       {/* Gapless Playback & Crossfade */}
       <View style={styles.card}>
@@ -414,6 +417,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       </View>
 
       {/* Server Diagnostics */}
+      {!isStandaloneYtm && (
       <View style={styles.card}>
         <View style={styles.cardHeader}>
           <Activity size={18} color={theme.colors.accent.warning} />
@@ -494,6 +498,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           </Text>
         )}
       </View>
+      )}
 
       {/* App Updates (OTA) */}
       <View style={styles.card}>

@@ -20,6 +20,7 @@ import {
 } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { kuroApi, mapYTMTrackToUnified } from "../api/client";
+import { isStandaloneYtm } from "../config/variant";
 import { audioPlayer } from "../services/audioPlayer";
 import { offlineManager } from "../services/offlineManager";
 import { useAppStore } from "../store/useAppStore";
@@ -85,15 +86,16 @@ export const YTMPlaylistModal: React.FC<YTMPlaylistModalProps> = ({
       currentTitle: targetQueue[0]?.title ?? "",
     });
     try {
-      const serverPromise = playlist
-        ? kuroApi
-            .toggleYtmPlaylistMirror(playlist.playlist_id, true, playlist.title)
-            .then((res) => {
-              onPlaylistUpdated?.({ ...playlist, auto_mirror: res.auto_mirror });
-              return res.queued_tracks;
-            })
-            .catch(() => null)
-        : Promise.resolve(null);
+      const serverPromise =
+        !isStandaloneYtm && playlist
+          ? kuroApi
+              .toggleYtmPlaylistMirror(playlist.playlist_id, true, playlist.title)
+              .then((res) => {
+                onPlaylistUpdated?.({ ...playlist, auto_mirror: res.auto_mirror });
+                return res.queued_tracks;
+              })
+              .catch(() => null)
+          : Promise.resolve(null);
 
       const phonePromise = offlineManager.downloadPlaylist(
         targetQueue,
@@ -112,8 +114,9 @@ export const YTMPlaylistModal: React.FC<YTMPlaylistModalProps> = ({
         phonePromise,
       ]);
 
-      const serverNote =
-        serverQueued !== null
+      const serverNote = isStandaloneYtm
+        ? ""
+        : serverQueued !== null
           ? `\nServer: ${serverQueued} new tracks queued for download.`
           : "\nServer sync could not be confirmed.";
       Alert.alert(
@@ -276,24 +279,26 @@ export const YTMPlaylistModal: React.FC<YTMPlaylistModalProps> = ({
                 </View>
               )}
 
-              <View style={styles.mirrorCard}>
-                <View style={{ flex: 1 }}>
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                    <RefreshCw size={15} color={theme.colors.accent.default} />
-                    <Text style={styles.mirrorTitle}>Auto-Mirror to Server</Text>
+              {!isStandaloneYtm && (
+                <View style={styles.mirrorCard}>
+                  <View style={{ flex: 1 }}>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                      <RefreshCw size={15} color={theme.colors.accent.default} />
+                      <Text style={styles.mirrorTitle}>Auto-Mirror to Server</Text>
+                    </View>
+                    <Text style={styles.mirrorSub}>
+                      Save all tracks, cover art &amp; synced lyrics to your server via yt-dlp
+                    </Text>
                   </View>
-                  <Text style={styles.mirrorSub}>
-                    Save all tracks, cover art &amp; synced lyrics to your server via yt-dlp
-                  </Text>
+                  <Switch
+                    value={playlist.auto_mirror}
+                    onValueChange={handleToggleMirror}
+                    disabled={mirrorSaving}
+                    trackColor={{ false: "#27272A", true: theme.colors.accent.default }}
+                    thumbColor="#FAFAFA"
+                  />
                 </View>
-                <Switch
-                  value={playlist.auto_mirror}
-                  onValueChange={handleToggleMirror}
-                  disabled={mirrorSaving}
-                  trackColor={{ false: "#27272A", true: theme.colors.accent.default }}
-                  thumbColor="#FAFAFA"
-                />
-              </View>
+              )}
 
               <ScrollView style={{ maxHeight: 380 }} nestedScrollEnabled>
                 {queue.length === 0 ? (

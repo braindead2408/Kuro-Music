@@ -1,5 +1,6 @@
 import * as FileSystem from "expo-file-system";
-import { buildStreamUrl } from "../api/client";
+import { resolvePlaybackStream } from "../api/client";
+import { isStandaloneYtm } from "../config/variant";
 import { getActiveProfile, useAppStore } from "../store/useAppStore";
 import type { DownloadedTrackRecord, UnifiedTrack } from "../types/music";
 
@@ -28,15 +29,15 @@ export const offlineManager = {
     const stem = safeFileKey(track.key);
     const ext = track.sourceType === "local" ? "audio" : "m4a";
     const destUri = `${OFFLINE_ROOT}${stem}.${ext}`;
-    const streamUrl = buildStreamUrl(track, "original");
+    const resolved = await resolvePlaybackStream(track, "original");
 
     useAppStore.getState().setDownloadProgress(track.key, 0.01);
 
     try {
       const downloadResumable = FileSystem.createDownloadResumable(
-        streamUrl,
+        resolved.url,
         destUri,
-        {},
+        resolved.headers ? { headers: resolved.headers } : {},
         (progress) => {
           if (progress.totalBytesExpectedToWrite > 0) {
             const pct = progress.totalBytesWritten / progress.totalBytesExpectedToWrite;
@@ -66,7 +67,7 @@ export const offlineManager = {
 
       const record: DownloadedTrackRecord = {
         key: track.key,
-        accountId: getActiveProfile()?.id,
+        accountId: isStandaloneYtm ? "standalone" : getActiveProfile()?.id,
         track: {
           ...track,
           coverUrl: coverLocalUri ?? track.coverUrl,

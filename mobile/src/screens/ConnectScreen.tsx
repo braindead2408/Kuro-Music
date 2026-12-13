@@ -33,7 +33,7 @@ export const ConnectScreen: React.FC<ConnectScreenProps> = ({ onDone }) => {
   const removeProfile = useAppStore((s) => s.removeProfile);
 
   const [serverName, setServerName] = useState("Home Server");
-  const [serverUrl, setServerUrl] = useState("https://kuro-music.brainsniper2408.workers.dev");
+  const [serverUrl, setServerUrl] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [inviteCode, setInviteCode] = useState("");
@@ -182,7 +182,7 @@ export const ConnectScreen: React.FC<ConnectScreenProps> = ({ onDone }) => {
             <TextInput
               value={serverUrl}
               onChangeText={setServerUrl}
-              placeholder="https://music.yourdomain.com"
+              placeholder="https://music.yourdomain.com or http://100.x.y.z:2000"
               placeholderTextColor={theme.colors.text.muted}
               autoCapitalize="none"
               autoCorrect={false}

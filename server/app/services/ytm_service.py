@@ -258,21 +258,12 @@ class YTMusicService:
             account_label = await asyncio.to_thread(_verify)
         except Exception as exc:
             logger.warning("YTM account verification failed for user %s: %s", user_id, exc)
-            cookie_map = _parse_cookie_map(payload.cookies)
-            missing_httponly = not any(
-                k in cookie_map for k in ("HSID", "SSID", "__Secure-1PSID", "__Secure-3PSID")
-            )
-            hint = (
-                " Missing HttpOnly Google session cookies (HSID/SSID/__Secure-3PSID). "
-                "Mobile WebView document.cookie cannot read HttpOnly cookies—paste your full "
-                "Cookie header from desktop browser DevTools on music.youtube.com in the Web Console "
-                "(YouTube Music -> YTM Session Auth)."
-                if missing_httponly
-                else ""
-            )
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                detail=f"YouTube Music rejected these session cookies: {exc}.{hint}",
+                detail=(
+                    "Could not verify your YouTube Music session. "
+                    "Please sign in again inside the YouTube Music window."
+                ),
             ) from exc
 
         encrypted = encrypt_secret_payload(auth_json, self.settings)

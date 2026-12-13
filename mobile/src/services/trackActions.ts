@@ -1,5 +1,6 @@
 import { Alert } from "react-native";
 import { kuroApi } from "../api/client";
+import { isStandaloneYtm } from "../config/variant";
 import { useAppStore } from "../store/useAppStore";
 import type { UnifiedTrack } from "../types/music";
 import { offlineManager } from "./offlineManager";
@@ -19,7 +20,7 @@ export function promptTrackManageActions(
   opts: TrackManageOptions = {}
 ): void {
   const isDownloaded = Boolean(useAppStore.getState().downloads[track.key]);
-  const hasServerTrack = Boolean(track.trackId);
+  const hasServerTrack = !isStandaloneYtm && Boolean(track.trackId);
 
   const buttons: {
     text: string;

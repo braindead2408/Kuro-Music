@@ -9,7 +9,8 @@ import {
 } from "react-native";
 import { Link2, Radio, Settings } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { kuroApi } from "../api/client";
+import { kuroApi, mapYTMTrackToUnified } from "../api/client";
+import { isStandaloneYtm } from "../config/variant";
 import { PlaylistLinkCard } from "../components/PlaylistLinkCard";
 import { TrackRow } from "../components/TrackRow";
 import { YTMPlaylistModal } from "../components/YTMPlaylistModal";
@@ -22,7 +23,7 @@ import type { UnifiedTrack, YTMPlaylistDetailDTO } from "../types/music";
 
 interface LibraryScreenProps {
   onOpenSettings: () => void;
-  onOpenJam: () => void;
+  onOpenJam?: () => void;
 }
 
 export const LibraryScreen: React.FC<LibraryScreenProps> = ({
@@ -48,8 +49,23 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
   const loadLibrary = useCallback(async () => {
     if (offlineOnlyMode) return;
     try {
-      const res = await kuroApi.getLibraryTracks({ sort: "title", limit: 150 });
-      setTracks(res);
+      if (isStandaloneYtm) {
+        const lib = await kuroApi.getYtmLibrary().catch(() => null);
+        const ytmLiked = (lib?.liked_songs ?? []).map(mapYTMTrackToUnified);
+        const localFavs = Object.values(useAppStore.getState().localFavorites);
+        const seen = new Set<string>();
+        const merged: UnifiedTrack[] = [];
+        for (const t of [...localFavs, ...ytmLiked]) {
+          if (!seen.has(t.key)) {
+            seen.add(t.key);
+            merged.push(t);
+          }
+        }
+        setTracks(merged);
+      } else {
+        const res = await kuroApi.getLibraryTracks({ sort: "title", limit: 150 });
+        setTracks(res);
+      }
     } catch {
       // Offline fallback
     }
@@ -91,15 +107,17 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
               }
             />
           </Pressable>
-          <Pressable
-            onPress={onOpenJam}
-            style={[styles.iconBtn, jamRoom && styles.jamActiveBtn]}
-          >
-            <Radio
-              size={18}
-              color={jamRoom ? theme.colors.accent.success : theme.colors.text.primary}
-            />
-          </Pressable>
+          {onOpenJam && (
+            <Pressable
+              onPress={onOpenJam}
+              style={[styles.iconBtn, jamRoom && styles.jamActiveBtn]}
+            >
+              <Radio
+                size={18}
+                color={jamRoom ? theme.colors.accent.success : theme.colors.text.primary}
+              />
+            </Pressable>
+          )}
           <Pressable onPress={onOpenSettings} style={styles.iconBtn}>
             <Settings size={18} color={theme.colors.text.primary} />
           </Pressable>
@@ -112,7 +130,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
           style={[styles.segment, tab === "server" && styles.segmentActive]}
         >
           <Text style={[styles.segmentText, tab === "server" && styles.segmentTextActive]}>
-            Server ({tracks.length})
+            {isStandaloneYtm ? `Liked (${tracks.length})` : `Server (${tracks.length})`}
           </Text>
         </Pressable>
         <Pressable
@@ -155,7 +173,9 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
           <Text style={styles.emptyText}>
             {tab === "downloaded"
               ? "Download tracks or playlists for airplane-mode listening."
-              : "No local tracks indexed on server yet."}
+              : isStandaloneYtm
+                ? "Sign in to YouTube Music or favorite tracks to see them here."
+                : "No local tracks indexed on server yet."}
           </Text>
         ) : (
           activeList.map((track, idx) => (

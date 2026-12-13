@@ -12,7 +12,13 @@ import {
 import { Image } from "expo-image";
 import { Download, Disc, ListPlus, Music2, Play, Radio, Settings, Sparkles } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { kuroApi, mapPlaylistItemToUnified, resolveCoverUrl } from "../api/client";
+import {
+  kuroApi,
+  mapPlaylistItemToUnified,
+  mapYTMTrackToUnified,
+  resolveCoverUrl,
+} from "../api/client";
+import { isStandaloneYtm } from "../config/variant";
 import { KuroLogo } from "../components/KuroLogo";
 import { TrackRow } from "../components/TrackRow";
 import { audioPlayer } from "../services/audioPlayer";
@@ -37,6 +43,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const offlineOnlyMode = useAppStore((s) => s.offlineOnlyMode);
   const downloads = useAppStore((s) => s.downloads);
   const jamRoom = useAppStore((s) => s.jamRoom);
+  const ytmConnected = useAppStore((s) => s.ytmConnected);
+  const ytmAccountLabel = useAppStore((s) => s.ytmAccountLabel);
 
   const [recentTracks, setRecentTracks] = useState<UnifiedTrack[]>([]);
   const [history, setHistory] = useState<PlayHistoryDTO[]>([]);
@@ -48,16 +56,37 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const profile = getActiveProfile();
 
   const loadData = useCallback(async () => {
-    if (offlineOnlyMode || !profile) return;
+    if (offlineOnlyMode || (!isStandaloneYtm && !profile)) return;
     try {
-      const [tracksRes, histRes, plRes] = await Promise.all([
-        kuroApi.getLibraryTracks({ sort: "recent", limit: 15 }),
-        kuroApi.getPlayHistory(12),
-        kuroApi.getPlaylists(),
-      ]);
-      setRecentTracks(tracksRes);
-      setHistory(histRes);
-      setPlaylists(plRes);
+      if (isStandaloneYtm) {
+        const [hubRes, histRes, plRes] = await Promise.all([
+          kuroApi.getYtmHome().catch(() => null),
+          kuroApi.getPlayHistory(12).catch(() => []),
+          kuroApi.getPlaylists().catch(() => []),
+        ]);
+        const shelfTracks: UnifiedTrack[] = [];
+        const seen = new Set<string>();
+        for (const shelf of hubRes?.shelves ?? []) {
+          for (const t of shelf.tracks) {
+            if (!seen.has(t.video_id)) {
+              seen.add(t.video_id);
+              shelfTracks.push(mapYTMTrackToUnified(t));
+            }
+          }
+        }
+        setRecentTracks(shelfTracks.slice(0, 18));
+        setHistory(histRes);
+        setPlaylists(plRes);
+      } else {
+        const [tracksRes, histRes, plRes] = await Promise.all([
+          kuroApi.getLibraryTracks({ sort: "recent", limit: 15 }),
+          kuroApi.getPlayHistory(12),
+          kuroApi.getPlaylists(),
+        ]);
+        setRecentTracks(tracksRes);
+        setHistory(histRes);
+        setPlaylists(plRes);
+      }
     } catch {
       // Offline / transient network errors keep cached/empty view clean
     }
@@ -114,17 +143,31 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     );
     const discovery = [...continueTracks, ...recentTracks].slice(0, 12);
     return [
-      {
-        id: "mix-hires",
-        title: "Lossless Vault",
-        subtitle: `${hiRes.length} FLAC & WAV tracks`,
-        tracks: hiRes.length > 0 ? hiRes : recentTracks,
-        accent: "#8B5CF6",
-      },
+      ...(isStandaloneYtm
+        ? [
+            {
+              id: "mix-ytm-picks",
+              title: "YT Quick Picks",
+              subtitle: `${recentTracks.length} recommended tracks`,
+              tracks: recentTracks,
+              accent: "#8B5CF6",
+            },
+          ]
+        : [
+            {
+              id: "mix-hires",
+              title: "Lossless Vault",
+              subtitle: `${hiRes.length} FLAC & WAV tracks`,
+              tracks: hiRes.length > 0 ? hiRes : recentTracks,
+              accent: "#8B5CF6",
+            },
+          ]),
       {
         id: "mix-daily",
         title: "Kuro Daily Mix",
-        subtitle: "History + new server additions",
+        subtitle: isStandaloneYtm
+          ? "History + YouTube Music picks"
+          : "History + new server additions",
         tracks: discovery,
         accent: "#38BDF8",
       },
@@ -201,7 +244,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             <Text style={styles.subGreeting}>
               {offlineOnlyMode
                 ? "Offline Airplane Mode"
-                : `${profile?.name ?? "Server"} • ${profile?.username ?? ""}`}
+                : isStandaloneYtm
+                  ? ytmConnected
+                    ? ytmAccountLabel ?? "YouTube Music Connected"
+                    : "Standalone YouTube Music"
+                  : `${profile?.name ?? "Server"} • ${profile?.username ?? ""}`}
             </Text>
           </View>
         </View>
@@ -295,9 +342,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         </>
       )}
 
-      {/* Unified Playlists */}
+      {/* Playlists */}
       <View style={styles.sectionHeader}>
-        <Text style={styles.sectionTitle}>Unified Playlists</Text>
+        <Text style={styles.sectionTitle}>
+          {isStandaloneYtm ? "My Playlists" : "Unified Playlists"}
+        </Text>
         <Pressable
           onPress={() => setCreatingPlaylist((v) => !v)}
           style={styles.inlineBtn}
@@ -356,9 +405,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         ))
       )}
 
-      {/* Recently Added to Server */}
+      {/* Recently Added / Recommended */}
       <Text style={[styles.sectionTitle, { marginTop: 22 }]}>
-        {offlineOnlyMode ? "Downloaded Library" : "Recently Added to Server"}
+        {offlineOnlyMode
+          ? "Downloaded Library"
+          : isStandaloneYtm
+            ? "Recommended on YT Music"
+            : "Recently Added to Server"}
       </Text>
       {(offlineOnlyMode ? downloadedTracks : recentTracks).map((track, idx, arr) => (
         <TrackRow

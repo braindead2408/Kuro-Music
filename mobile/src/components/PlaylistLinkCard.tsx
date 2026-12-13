@@ -10,6 +10,7 @@ import {
 } from "react-native";
 import { Download, Link2, X } from "lucide-react-native";
 import { extractYtmPlaylistId, kuroApi } from "../api/client";
+import { isStandaloneYtm } from "../config/variant";
 import { useAppStore } from "../store/useAppStore";
 import { theme } from "../theme/tokens";
 import type { YTMPlaylistDetailDTO } from "../types/music";
@@ -65,7 +66,9 @@ export const PlaylistLinkCard: React.FC<PlaylistLinkCardProps> = ({
         <Text style={styles.title}>Download Playlist by Link</Text>
       </View>
       <Text style={styles.subtitle}>
-        Paste a YouTube or YT Music playlist link to open or download all to your server &amp; phone.
+        {isStandaloneYtm
+          ? "Paste a YouTube or YT Music playlist link to play or download offline to your phone."
+          : "Paste a YouTube or YT Music playlist link to open or download all to your server & phone."}
       </Text>
 
       <View style={styles.inputRow}>

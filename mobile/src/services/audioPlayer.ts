@@ -9,7 +9,8 @@ import TrackPlayer, {
   RepeatMode,
   Track,
 } from "react-native-track-player";
-import { buildStreamUrl, kuroApi } from "../api/client";
+import { kuroApi, resolvePlaybackStream } from "../api/client";
+import { isStandaloneYtm } from "../config/variant";
 import { useAppStore } from "../store/useAppStore";
 import { extractAmbientPalette } from "../theme/tokens";
 import type { QualityPreset, UnifiedTrack } from "../types/music";
@@ -80,20 +81,66 @@ async function resolveQualityForConnection(): Promise<QualityPreset> {
   return wifiQuality;
 }
 
-function toRNTPTrack(track: UnifiedTrack, quality: QualityPreset): Track {
+async function toRNTPTrackAsync(
+  track: UnifiedTrack,
+  quality: QualityPreset
+): Promise<Track | null> {
   const downloaded = useAppStore.getState().downloads[track.key];
-  const url = downloaded?.localUri ?? buildStreamUrl(track, quality);
-  return {
-    id: track.key,
-    url,
-    title: track.title,
-    artist: track.artist,
-    album: track.album,
-    artwork: downloaded?.coverLocalUri ?? track.coverUrl ?? undefined,
-    duration: track.duration > 0 ? track.duration : undefined,
-    // Keep full UnifiedTrack payload for active-track synchronization
-    kuroTrack: track,
-  } as Track & { kuroTrack: UnifiedTrack };
+  if (downloaded?.localUri) {
+    return {
+      id: track.key,
+      url: downloaded.localUri,
+      title: track.title,
+      artist: track.artist,
+      album: track.album,
+      artwork: downloaded.coverLocalUri ?? track.coverUrl ?? undefined,
+      duration: track.duration > 0 ? track.duration : undefined,
+      kuroTrack: track,
+    } as Track & { kuroTrack: UnifiedTrack };
+  }
+
+  try {
+    const resolved = await resolvePlaybackStream(track, quality);
+    return {
+      id: track.key,
+      url: resolved.url,
+      headers: resolved.headers,
+      userAgent: resolved.userAgent,
+      contentType: resolved.contentType,
+      title: track.title,
+      artist: track.artist,
+      album: track.album,
+      artwork: track.coverUrl ?? undefined,
+      duration: track.duration > 0 ? track.duration : undefined,
+      kuroTrack: track,
+    } as Track & { kuroTrack: UnifiedTrack };
+  } catch {
+    return null;
+  }
+}
+
+async function resolveTracksBatch(
+  tracks: UnifiedTrack[],
+  quality: QualityPreset
+): Promise<(Track | null)[]> {
+  if (!isStandaloneYtm) {
+    return Promise.all(tracks.map((t) => toRNTPTrackAsync(t, quality)));
+  }
+  const results: (Track | null)[] = new Array(tracks.length).fill(null);
+  let cursor = 0;
+  const workerCount = Math.min(5, tracks.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (cursor < tracks.length) {
+        const idx = cursor++;
+        const t = tracks[idx];
+        if (t) {
+          results[idx] = await toRNTPTrackAsync(t, quality);
+        }
+      }
+    })
+  );
+  return results;
 }
 
 export const audioPlayer = {
@@ -141,17 +188,33 @@ export const audioPlayer = {
     if (tracks.length === 0) return;
     await this.setup();
     const quality = await resolveQualityForConnection();
-    const rntpTracks = tracks.map((t) => toRNTPTrack(t, quality));
+    const resolved = await resolveTracksBatch(tracks, quality);
+
+    const rntpTracks: Track[] = [];
+    const validUnified: UnifiedTrack[] = [];
+    let mappedStartIndex = 0;
+
+    resolved.forEach((rt, idx) => {
+      const ut = tracks[idx];
+      if (!rt || !ut) return;
+      if (idx === startIndex) {
+        mappedStartIndex = rntpTracks.length;
+      }
+      rntpTracks.push(rt);
+      validUnified.push(ut);
+    });
+
+    if (rntpTracks.length === 0) return;
 
     await TrackPlayer.reset();
     await TrackPlayer.add(rntpTracks);
-    if (startIndex > 0 && startIndex < rntpTracks.length) {
-      await TrackPlayer.skip(startIndex);
+    if (mappedStartIndex > 0 && mappedStartIndex < rntpTracks.length) {
+      await TrackPlayer.skip(mappedStartIndex);
     }
     await TrackPlayer.play();
 
-    const active = tracks[startIndex] ?? tracks[0]!;
-    useAppStore.getState().setQueue(tracks);
+    const active = validUnified[mappedStartIndex] ?? validUnified[0]!;
+    useAppStore.getState().setQueue(validUnified);
     await this.syncActiveTrack(active);
   },
 

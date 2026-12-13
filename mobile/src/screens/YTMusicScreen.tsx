@@ -19,6 +19,7 @@ import {
 } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { kuroApi, mapYTMTrackToUnified } from "../api/client";
+import { isStandaloneYtm } from "../config/variant";
 import { PlaylistLinkCard } from "../components/PlaylistLinkCard";
 import { TrackRow } from "../components/TrackRow";
 import { YTMPlaylistModal } from "../components/YTMPlaylistModal";
@@ -240,7 +241,9 @@ export const YTMusicScreen: React.FC = () => {
             <View style={{ flex: 1 }}>
               <Text style={styles.connectTitle}>Sync Your Google Account</Text>
               <Text style={styles.connectSub}>
-                Access Liked Songs, private playlists, two-way liking, and Auto-Mirror to Server.
+                {isStandaloneYtm
+                  ? "Access Liked Songs, private playlists, and 1-tap liking."
+                  : "Access Liked Songs, private playlists, two-way liking, and Auto-Mirror to Server."}
               </Text>
             </View>
             <View style={styles.connectBtn}>

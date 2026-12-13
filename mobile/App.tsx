@@ -17,6 +17,7 @@ import { SearchScreen } from "./src/screens/SearchScreen";
 import { SettingsScreen } from "./src/screens/SettingsScreen";
 import { YTMusicScreen } from "./src/screens/YTMusicScreen";
 import { refreshDiscoveryUrl } from "./src/api/client";
+import { isStandaloneYtm } from "./src/config/variant";
 import { audioPlayer } from "./src/services/audioPlayer";
 import { checkAndFetchOtaUpdate } from "./src/services/otaUpdates";
 import { useAppStore } from "./src/store/useAppStore";
@@ -77,7 +78,7 @@ const MainShell: React.FC<{ onOpenConnect: () => void }> = ({ onOpenConnect }) =
           {() => (
             <HomeScreen
               onOpenSettings={() => setSettingsOpen(true)}
-              onOpenJam={() => setJamOpen(true)}
+              onOpenJam={isStandaloneYtm ? undefined : () => setJamOpen(true)}
             />
           )}
         </Tab.Screen>
@@ -95,7 +96,7 @@ const MainShell: React.FC<{ onOpenConnect: () => void }> = ({ onOpenConnect }) =
           {() => (
             <LibraryScreen
               onOpenSettings={() => setSettingsOpen(true)}
-              onOpenJam={() => setJamOpen(true)}
+              onOpenJam={isStandaloneYtm ? undefined : () => setJamOpen(true)}
             />
           )}
         </Tab.Screen>
@@ -114,15 +115,21 @@ const MainShell: React.FC<{ onOpenConnect: () => void }> = ({ onOpenConnect }) =
             setSettingsOpen(false);
             onOpenConnect();
           }}
-          onOpenJam={() => {
-            setSettingsOpen(false);
-            setJamOpen(true);
-          }}
+          onOpenJam={
+            isStandaloneYtm
+              ? undefined
+              : () => {
+                  setSettingsOpen(false);
+                  setJamOpen(true);
+                }
+          }
           onClose={() => setSettingsOpen(false)}
         />
       </Modal>
 
-      <JamSessionModal visible={jamOpen} onClose={() => setJamOpen(false)} />
+      {!isStandaloneYtm && (
+        <JamSessionModal visible={jamOpen} onClose={() => setJamOpen(false)} />
+      )}
     </View>
   );
 };
@@ -137,10 +144,10 @@ export default function App() {
     checkAndFetchOtaUpdate(true).catch(() => {});
   }, []);
 
-  const needsOnboarding = !activeProfileId && !offlineOnlyMode;
+  const needsOnboarding = !isStandaloneYtm && !activeProfileId && !offlineOnlyMode;
 
   useEffect(() => {
-    if (activeProfileId && !offlineOnlyMode) {
+    if (!isStandaloneYtm && activeProfileId && !offlineOnlyMode) {
       refreshDiscoveryUrl().catch(() => {});
     }
   }, [activeProfileId, offlineOnlyMode]);

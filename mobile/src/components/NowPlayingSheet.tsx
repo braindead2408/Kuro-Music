@@ -41,6 +41,7 @@ import Animated, {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { RepeatMode, State, usePlaybackState, useProgress } from "react-native-track-player";
 import { fetchLyricsFromLRCLIB, kuroApi } from "../api/client";
+import { isStandaloneYtm } from "../config/variant";
 import { audioPlayer } from "../services/audioPlayer";
 import { jamClient } from "../services/jamClient";
 import { offlineManager } from "../services/offlineManager";
@@ -96,6 +97,11 @@ export const NowPlayingSheet: React.FC = () => {
 
   useEffect(() => {
     setSavedToServerDone(Boolean(currentTrack?.savedTrackId));
+    setFavorited(
+      isStandaloneYtm && currentTrack
+        ? Boolean(useAppStore.getState().localFavorites[currentTrack.key])
+        : false
+    );
     setLyrics(null);
     if (!currentTrack) return;
     setLyricsLoading(true);
@@ -617,7 +623,7 @@ export const NowPlayingSheet: React.FC = () => {
                 </Text>
               </Pressable>
 
-              {currentTrack.sourceType === "ytm" && currentTrack.ytmVideoId && (
+              {!isStandaloneYtm && currentTrack.sourceType === "ytm" && currentTrack.ytmVideoId && (
                 <Pressable
                   onPress={handleSaveToServer}
                   disabled={savingToServer || savedToServerDone}

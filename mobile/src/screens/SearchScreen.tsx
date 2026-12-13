@@ -12,6 +12,7 @@ import { FlashList } from "@shopify/flash-list";
 import { Search, X } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { kuroApi } from "../api/client";
+import { isStandaloneYtm } from "../config/variant";
 import { TrackRow } from "../components/TrackRow";
 import { audioPlayer } from "../services/audioPlayer";
 import { offlineManager } from "../services/offlineManager";
@@ -20,12 +21,16 @@ import { getActiveProfile, useAppStore } from "../store/useAppStore";
 import { theme, useTheme } from "../theme/tokens";
 import type { SearchFilter, UnifiedTrack } from "../types/music";
 
-const FILTERS: { key: SearchFilter; label: string }[] = [
+const ALL_FILTERS: { key: SearchFilter; label: string }[] = [
   { key: "all", label: "All" },
   { key: "local", label: "Server" },
   { key: "ytm", label: "YT Music" },
   { key: "downloaded", label: "Downloaded" },
 ];
+
+const FILTERS = isStandaloneYtm
+  ? ALL_FILTERS.filter((f) => f.key !== "local")
+  : ALL_FILTERS;
 
 export const SearchScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
@@ -56,7 +61,7 @@ export const SearchScreen: React.FC = () => {
     setLoading(true);
     const timer = setTimeout(async () => {
       try {
-        const wantServer = filter === "all" || filter === "local";
+        const wantServer = !isStandaloneYtm && (filter === "all" || filter === "local");
         const wantYtm = filter === "all" || filter === "ytm";
 
         const [srv, ytm] = await Promise.all([
