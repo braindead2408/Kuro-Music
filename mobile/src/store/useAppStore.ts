@@ -35,6 +35,7 @@ interface AppState {
   ytmConnected: boolean;
   ytmAccountLabel: string | null;
   ytmSession: YTMDirectSession | null;
+  ytmOnboardingDismissed: boolean;
 
   localPlaylists: LocalPlaylistRecord[];
   localFavorites: Record<string, UnifiedTrack>;
@@ -66,6 +67,7 @@ interface AppState {
   setDynamicAlbumGlow: (enabled: boolean) => void;
   setYtmAuthState: (connected: boolean, label?: string | null) => void;
   setYtmSession: (session: YTMDirectSession | null) => void;
+  setYtmOnboardingDismissed: (dismissed: boolean) => void;
 
   // Standalone local library actions
   createLocalPlaylist: (name: string) => LocalPlaylistRecord;
@@ -107,6 +109,7 @@ export const useAppStore = create<AppState>()(
       ytmConnected: false,
       ytmAccountLabel: null,
       ytmSession: null,
+      ytmOnboardingDismissed: false,
 
       localPlaylists: [],
       localFavorites: {},
@@ -177,11 +180,14 @@ export const useAppStore = create<AppState>()(
       setYtmAuthState: (ytmConnected, ytmAccountLabel = null) =>
         set({ ytmConnected, ytmAccountLabel }),
       setYtmSession: (ytmSession) =>
-        set({
+        set((state) => ({
           ytmSession,
           ytmConnected: Boolean(ytmSession),
           ytmAccountLabel: ytmSession?.accountLabel ?? null,
-        }),
+          ytmOnboardingDismissed: ytmSession ? true : state.ytmOnboardingDismissed,
+        })),
+      setYtmOnboardingDismissed: (ytmOnboardingDismissed) =>
+        set({ ytmOnboardingDismissed }),
 
       createLocalPlaylist: (name) => {
         const record: LocalPlaylistRecord = {
@@ -287,6 +293,7 @@ export const useAppStore = create<AppState>()(
         ytmConnected: state.ytmConnected,
         ytmAccountLabel: state.ytmAccountLabel,
         ytmSession: state.ytmSession,
+        ytmOnboardingDismissed: state.ytmOnboardingDismissed,
         localPlaylists: state.localPlaylists,
         localFavorites: state.localFavorites,
         localHistory: state.localHistory,

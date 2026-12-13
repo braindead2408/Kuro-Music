@@ -15,6 +15,7 @@ import { JamSessionModal } from "./src/screens/JamSessionScreen";
 import { LibraryScreen } from "./src/screens/LibraryScreen";
 import { SearchScreen } from "./src/screens/SearchScreen";
 import { SettingsScreen } from "./src/screens/SettingsScreen";
+import { YTMWelcomeScreen } from "./src/screens/YTMWelcomeScreen";
 import { YTMusicScreen } from "./src/screens/YTMusicScreen";
 import { refreshDiscoveryUrl } from "./src/api/client";
 import { isStandaloneYtm } from "./src/config/variant";
@@ -138,12 +139,16 @@ export default function App() {
   const activeTheme = useTheme();
   const activeProfileId = useAppStore((s) => s.activeProfileId);
   const offlineOnlyMode = useAppStore((s) => s.offlineOnlyMode);
+  const ytmSession = useAppStore((s) => s.ytmSession);
+  const ytmOnboardingDismissed = useAppStore((s) => s.ytmOnboardingDismissed);
   const [showConnectModal, setShowConnectModal] = useState(false);
 
   useEffect(() => {
     checkAndFetchOtaUpdate(true).catch(() => {});
   }, []);
 
+  const needsStandaloneWelcome =
+    isStandaloneYtm && !ytmSession && !ytmOnboardingDismissed;
   const needsOnboarding = !isStandaloneYtm && !activeProfileId && !offlineOnlyMode;
 
   useEffect(() => {
@@ -168,7 +173,9 @@ export default function App() {
       <SafeAreaProvider>
         <StatusBar style="light" />
         <NavigationContainer theme={navTheme}>
-          {needsOnboarding || showConnectModal ? (
+          {needsStandaloneWelcome ? (
+            <YTMWelcomeScreen />
+          ) : needsOnboarding || showConnectModal ? (
             <ConnectScreen onDone={() => setShowConnectModal(false)} />
           ) : (
             <MainShell onOpenConnect={() => setShowConnectModal(true)} />
