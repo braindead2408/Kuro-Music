@@ -10,8 +10,11 @@ import TrackPlayer, {
   RepeatMode,
   Track,
 } from "react-native-track-player";
+import { applyNativeEq } from "../../modules/kuro-audio-fx";
 import { kuroApi, resolvePlaybackStream } from "../api/client";
 import { isStandaloneYtm } from "../config/variant";
+import { offlineManager } from "./offlineManager";
+import { fetchMusicSkipSegments, type SkipSegment } from "./sponsorBlock";
 import { ytmDirect } from "./ytmDirect";
 import { useAppStore } from "../store/useAppStore";
 import { extractAmbientPalette } from "../theme/tokens";
@@ -20,35 +23,105 @@ import type { QualityPreset, UnifiedTrack } from "../types/music";
 let playerInitialized = false;
 let crossfadeTimer: ReturnType<typeof setInterval> | null = null;
 let lastRampedTrackKey: string | null = null;
+let activeSkipSegments: SkipSegment[] = [];
+let skipCheckedKey: string | null = null;
+let lastSkippedBoundary = -1;
+let radioSeededForKey: string | null = null;
+let sleepStopAfterTrackKey: string | null = null;
+const trackLoudnessScale = new Map<string, number>();
+
+function computeNormalizationScale(loudnessDb?: number): number {
+  if (loudnessDb === undefined || !Number.isFinite(loudnessDb)) return 1.0;
+  // Target -14 LUFS/dB integrated loudness; only attenuate hotter tracks so quiet tracks don't clip
+  const diff = -14 - loudnessDb;
+  if (diff >= 0) return 1.0;
+  return Math.max(0.38, Math.min(1.0, Math.pow(10, diff / 20)));
+}
+
+export async function syncHardwareEq(): Promise<void> {
+  const { eqEnabled, eqBands, bassBoostStrength, loudnessGainMb } = useAppStore.getState();
+  await applyNativeEq(eqEnabled, eqBands, bassBoostStrength, loudnessGainMb);
+}
 
 function startCrossfadeWatcher(): void {
   if (crossfadeTimer) return;
   crossfadeTimer = setInterval(async () => {
-    const { crossfadeEnabled, crossfadeSeconds, currentTrack } = useAppStore.getState();
-    if (!crossfadeEnabled || !currentTrack) {
+    const {
+      crossfadeEnabled,
+      crossfadeSeconds,
+      currentTrack,
+      sponsorBlockEnabled,
+      volumeNormalizationEnabled,
+      sleepTimerEndsAt,
+    } = useAppStore.getState();
+
+    if (!currentTrack) {
       await TrackPlayer.setVolume(1.0).catch(() => {});
       return;
     }
+
+    // 1. Check Sleep Timer expiration & final 10-second gentle fade
+    let sleepFactor = 1.0;
+    if (typeof sleepTimerEndsAt === "number" && sleepTimerEndsAt > 0) {
+      const msLeft = sleepTimerEndsAt - Date.now();
+      if (msLeft <= 0) {
+        useAppStore.getState().setSleepTimerEndsAt(null);
+        await TrackPlayer.pause().catch(() => {});
+        await TrackPlayer.setVolume(1.0).catch(() => {});
+        return;
+      }
+      if (msLeft < 10_000) {
+        sleepFactor = Math.max(0.05, msLeft / 10_000);
+      }
+    }
+
+    const normScale = volumeNormalizationEnabled
+      ? trackLoudnessScale.get(currentTrack.key) ?? 1.0
+      : 1.0;
+
     try {
       const prog = await TrackPlayer.getProgress();
-      if (prog.duration <= crossfadeSeconds + 1) return;
-      const remaining = prog.duration - prog.position;
 
-      // Smooth fade-out at track tail
-      if (remaining > 0 && remaining <= crossfadeSeconds) {
-        const vol = Math.max(0.12, remaining / crossfadeSeconds);
-        await TrackPlayer.setVolume(vol);
-        lastRampedTrackKey = currentTrack.key;
-      } else if (prog.position < crossfadeSeconds && lastRampedTrackKey && lastRampedTrackKey !== currentTrack.key) {
-        // Smooth fade-in on newly transitioned track
-        const vol = Math.min(1.0, Math.max(0.2, prog.position / Math.min(2.5, crossfadeSeconds)));
-        await TrackPlayer.setVolume(vol);
-        if (vol >= 0.99) {
-          lastRampedTrackKey = null;
+      // 2. SponsorBlock music_offtopic skip
+      if (sponsorBlockEnabled && activeSkipSegments.length > 0) {
+        for (const seg of activeSkipSegments) {
+          if (
+            prog.position >= seg.start &&
+            prog.position < seg.end - 0.8 &&
+            Math.abs(lastSkippedBoundary - seg.end) > 0.5
+          ) {
+            lastSkippedBoundary = seg.end;
+            await TrackPlayer.seekTo(seg.end).catch(() => {});
+            break;
+          }
         }
-      } else {
-        await TrackPlayer.setVolume(1.0);
       }
+
+      // 3. Crossfade + Volume Normalization + Sleep Fade
+      let fadeFactor = 1.0;
+      if (crossfadeEnabled && prog.duration > crossfadeSeconds + 1) {
+        const remaining = prog.duration - prog.position;
+        if (remaining > 0 && remaining <= crossfadeSeconds) {
+          fadeFactor = Math.max(0.12, remaining / crossfadeSeconds);
+          lastRampedTrackKey = currentTrack.key;
+        } else if (
+          prog.position < crossfadeSeconds &&
+          lastRampedTrackKey &&
+          lastRampedTrackKey !== currentTrack.key
+        ) {
+          fadeFactor = Math.min(
+            1.0,
+            Math.max(0.2, prog.position / Math.min(2.5, crossfadeSeconds))
+          );
+          if (fadeFactor >= 0.99) {
+            lastRampedTrackKey = null;
+          }
+        }
+      }
+
+      await TrackPlayer.setVolume(
+        Math.max(0.05, Math.min(1.0, normScale * fadeFactor * sleepFactor))
+      );
     } catch {
       // Ignore transient player state errors
     }
@@ -111,6 +184,9 @@ async function toRNTPTrackAsync(
 
   try {
     const resolved = await resolvePlaybackStream(track, quality);
+    if (resolved.loudnessDb !== undefined) {
+      trackLoudnessScale.set(track.key, computeNormalizationScale(resolved.loudnessDb));
+    }
     const updatedDuration =
       resolved.durationSeconds && resolved.durationSeconds > 0 && track.duration <= 0
         ? resolved.durationSeconds
@@ -197,6 +273,7 @@ export const audioPlayer = {
           ytmDirect.invalidateStream(curr.ytmVideoId);
         }
       });
+      await syncHardwareEq();
       startCrossfadeWatcher();
       playerInitialized = true;
     } catch (err) {
@@ -336,14 +413,103 @@ export const audioPlayer = {
     return true;
   },
 
+  setSleepTimer(minutes: number | "end_of_track" | null): void {
+    const store = useAppStore.getState();
+    if (minutes === null) {
+      sleepStopAfterTrackKey = null;
+      store.setSleepTimerEndsAt(null);
+      return;
+    }
+    if (minutes === "end_of_track") {
+      sleepStopAfterTrackKey = store.currentTrack?.key ?? null;
+      store.setSleepTimerEndsAt(-1);
+      return;
+    }
+    sleepStopAfterTrackKey = null;
+    store.setSleepTimerEndsAt(Date.now() + minutes * 60_000);
+  },
+
   async syncActiveTrack(track: UnifiedTrack): Promise<void> {
     const store = useAppStore.getState();
+
+    // Honor "End of Track" sleep timer when transitioning away from the marked track
+    if (
+      store.sleepTimerEndsAt === -1 &&
+      sleepStopAfterTrackKey &&
+      sleepStopAfterTrackKey !== track.key
+    ) {
+      sleepStopAfterTrackKey = null;
+      store.setSleepTimerEndsAt(null);
+      await TrackPlayer.pause().catch(() => {});
+    }
+
     store.setCurrentTrack(track);
     extractAmbientPalette(track.coverUrl).then((palette) => {
       useAppStore.getState().setAmbientPalette(palette);
     });
     if (!store.offlineOnlyMode) {
       kuroApi.recordPlay(track).catch(() => {});
+      // Auto-cache played tracks in background for subway/offline resilience
+      offlineManager.autoCachePlayedTrack(track).catch(() => {});
+    }
+
+    // Fetch SponsorBlock music_offtopic skip segments cleanly
+    if (skipCheckedKey !== track.key) {
+      skipCheckedKey = track.key;
+      activeSkipSegments = [];
+      lastSkippedBoundary = -1;
+      if (store.sponsorBlockEnabled && track.ytmVideoId) {
+        fetchMusicSkipSegments(track.ytmVideoId).then((segs) => {
+          if (useAppStore.getState().currentTrack?.key !== track.key) return;
+          activeSkipSegments = segs;
+          const intro = segs.find((s) => s.start < 3.0 && s.end > 3.0);
+          if (intro) {
+            lastSkippedBoundary = intro.end;
+            TrackPlayer.seekTo(intro.end).catch(() => {});
+          }
+        });
+      }
+    }
+
+    // Auto-Radio: when playing a single track or reaching end of queue, append YouTube Music Up Next songs
+    if (
+      store.autoRadioEnabled &&
+      !store.offlineOnlyMode &&
+      track.ytmVideoId &&
+      radioSeededForKey !== track.key
+    ) {
+      const idx = store.queue.findIndex((q) => q.key === track.key);
+      const nearEnd = idx === -1 || idx >= store.queue.length - 1;
+      if (nearEnd) {
+        radioSeededForKey = track.key;
+        const vid = track.ytmVideoId;
+        kuroApi
+          .getYtmWatchNextRadio(vid, 10)
+          .then(async (candidates) => {
+            const latestState = useAppStore.getState();
+            if (latestState.currentTrack?.key !== track.key) return;
+            const existingKeys = new Set(latestState.queue.map((q) => q.key));
+            const fresh = candidates.filter((c) => !existingKeys.has(c.key)).slice(0, 8);
+            if (fresh.length === 0) return;
+
+            const quality = await resolveQualityForConnection();
+            const resolved = (await resolveTracksBatch(fresh, quality)).filter(
+              (p): p is ResolvedTrackPair => p !== null
+            );
+            if (resolved.length === 0) return;
+
+            const currNow = useAppStore.getState();
+            const seenNow = new Set(currNow.queue.map((q) => q.key));
+            const toAppend = resolved.filter((p) => !seenNow.has(p.unified.key));
+            if (toAppend.length === 0) return;
+
+            await TrackPlayer.add(toAppend.map((p) => p.rntp));
+            useAppStore
+              .getState()
+              .setQueue([...useAppStore.getState().queue, ...toAppend.map((p) => p.unified)]);
+          })
+          .catch(() => {});
+      }
     }
   },
 

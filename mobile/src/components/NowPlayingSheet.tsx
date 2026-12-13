@@ -20,11 +20,13 @@ import {
   Heart,
   ListMusic,
   Mic2,
+  Moon,
   Music2,
   Pause,
   Play,
   Repeat,
   Repeat1,
+  Share2,
   Shuffle,
   SkipBack,
   SkipForward,
@@ -49,6 +51,7 @@ import { promptTrackManageActions } from "../services/trackActions";
 import { useAppStore } from "../store/useAppStore";
 import { formatDuration, theme, useTheme } from "../theme/tokens";
 import type { LyricsPayload } from "../types/music";
+import { ShareCardModal } from "./ShareCardModal";
 
 const SCREEN_HEIGHT = Dimensions.get("window").height;
 
@@ -63,6 +66,7 @@ export const NowPlayingSheet: React.FC = () => {
   const dynamicAlbumGlow = useAppStore((s) => s.dynamicAlbumGlow);
   const ytmConnected = useAppStore((s) => s.ytmConnected);
   const jamRoom = useAppStore((s) => s.jamRoom);
+  const sleepTimerEndsAt = useAppStore((s) => s.sleepTimerEndsAt);
   const isDownloaded = useAppStore((s) =>
     currentTrack ? Boolean(s.downloads[currentTrack.key]) : false
   );
@@ -81,6 +85,8 @@ export const NowPlayingSheet: React.FC = () => {
   const [savingToServer, setSavingToServer] = useState(false);
   const [savedToServerDone, setSavedToServerDone] = useState(false);
   const [repeatMode, setRepeatMode] = useState<RepeatMode>(RepeatMode.Off);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [sleepMenuOpen, setSleepMenuOpen] = useState(false);
 
   const translateY = useSharedValue(0);
   const scrubberWidth = useSharedValue(1);
@@ -222,6 +228,13 @@ export const NowPlayingSheet: React.FC = () => {
   const glowSecondary = dynamicAlbumGlow
     ? ambientPalette.secondary
     : activeTheme.colors.accent.glowSecondary;
+
+  const openSleepTimerMenu = () => setSleepMenuOpen(true);
+
+  const activeQuote =
+    activeLyricIndex >= 0
+      ? lyrics?.synced[activeLyricIndex]?.text ?? null
+      : lyrics?.synced[0]?.text ?? null;
 
   return (
     <Modal
@@ -655,6 +668,51 @@ export const NowPlayingSheet: React.FC = () => {
                 </Pressable>
               )}
 
+              <Pressable
+                onPress={openSleepTimerMenu}
+                style={[
+                  styles.utilityBtn,
+                  {
+                    backgroundColor:
+                      sleepTimerEndsAt !== null
+                        ? `${glowPrimary}28`
+                        : activeTheme.colors.glass.surface,
+                    borderColor:
+                      sleepTimerEndsAt !== null
+                        ? `${glowPrimary}66`
+                        : activeTheme.colors.glass.borderSubtle,
+                  },
+                ]}
+              >
+                <Moon
+                  size={14}
+                  color={sleepTimerEndsAt !== null ? glowPrimary : activeTheme.colors.text.secondary}
+                />
+                <Text style={[styles.utilityText, { color: activeTheme.colors.text.primary }]}>
+                  {sleepTimerEndsAt === -1
+                    ? "Track End"
+                    : sleepTimerEndsAt
+                      ? `${Math.max(1, Math.ceil((sleepTimerEndsAt - Date.now()) / 60_000))}m`
+                      : "Sleep"}
+                </Text>
+              </Pressable>
+
+              <Pressable
+                onPress={() => setShareOpen(true)}
+                style={[
+                  styles.utilityBtn,
+                  {
+                    backgroundColor: activeTheme.colors.glass.surface,
+                    borderColor: activeTheme.colors.glass.borderSubtle,
+                  },
+                ]}
+              >
+                <Share2 size={14} color={activeTheme.colors.text.secondary} />
+                <Text style={[styles.utilityText, { color: activeTheme.colors.text.primary }]}>
+                  Share
+                </Text>
+              </Pressable>
+
               {(isDownloaded || currentTrack.trackId) && (
                 <Pressable
                   onPress={() =>
@@ -680,6 +738,91 @@ export const NowPlayingSheet: React.FC = () => {
           </View>
         </Animated.View>
       </GestureDetector>
+
+      <ShareCardModal
+        visible={shareOpen}
+        track={currentTrack}
+        lyricQuote={activeQuote}
+        onClose={() => setShareOpen(false)}
+      />
+
+      <Modal
+        visible={sleepMenuOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setSleepMenuOpen(false)}
+      >
+        <Pressable
+          style={{
+            flex: 1,
+            backgroundColor: "rgba(0,0,0,0.68)",
+            justifyContent: "center",
+            paddingHorizontal: 28,
+          }}
+          onPress={() => setSleepMenuOpen(false)}
+        >
+          <Pressable
+            onPress={(e) => e.stopPropagation()}
+            style={{
+              backgroundColor: activeTheme.colors.bg.elevated,
+              borderRadius: 20,
+              borderWidth: 1,
+              borderColor: activeTheme.colors.glass.border,
+              padding: 18,
+              gap: 8,
+            }}
+          >
+            <Text style={{ color: activeTheme.colors.text.primary, fontSize: 17, fontWeight: "700", marginBottom: 4 }}>
+              Sleep Timer
+            </Text>
+            {(
+              [
+                { label: "15 Minutes", value: 15 },
+                { label: "30 Minutes", value: 30 },
+                { label: "45 Minutes", value: 45 },
+                { label: "60 Minutes", value: 60 },
+                { label: "End of Current Track", value: "end_of_track" },
+              ] as const
+            ).map((opt) => (
+              <Pressable
+                key={String(opt.value)}
+                onPress={() => {
+                  audioPlayer.setSleepTimer(opt.value);
+                  setSleepMenuOpen(false);
+                }}
+                style={{
+                  paddingVertical: 12,
+                  paddingHorizontal: 14,
+                  borderRadius: 12,
+                  backgroundColor: activeTheme.colors.glass.surface,
+                }}
+              >
+                <Text style={{ color: activeTheme.colors.text.primary, fontSize: 14.5, fontWeight: "600" }}>
+                  {opt.label}
+                </Text>
+              </Pressable>
+            ))}
+            {sleepTimerEndsAt !== null && (
+              <Pressable
+                onPress={() => {
+                  audioPlayer.setSleepTimer(null);
+                  setSleepMenuOpen(false);
+                }}
+                style={{
+                  paddingVertical: 12,
+                  paddingHorizontal: 14,
+                  borderRadius: 12,
+                  backgroundColor: "rgba(239, 68, 68, 0.14)",
+                }}
+              >
+                <Text style={{ color: activeTheme.colors.accent.danger, fontSize: 14.5, fontWeight: "700" }}>
+                  Turn Off Timer
+                </Text>
+              </Pressable>
+            )}
+          </Pressable>
+        </Pressable>
+      </Modal>
     </Modal>
   );
 };

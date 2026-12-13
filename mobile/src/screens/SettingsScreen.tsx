@@ -29,13 +29,19 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { kuroApi } from "../api/client";
 import { DeveloperSupportLinks } from "../components/DeveloperSupportLinks";
 import { isStandaloneYtm } from "../config/variant";
+import { syncHardwareEq } from "../services/audioPlayer";
 import { offlineManager } from "../services/offlineManager";
 import {
   checkAndFetchOtaUpdate,
   getOtaMetadata,
   reloadWithUpdate,
 } from "../services/otaUpdates";
-import { getActiveProfile, useAppStore } from "../store/useAppStore";
+import {
+  getActiveProfile,
+  useAppStore,
+  type EqPresetId,
+  type YTMAudioQuality,
+} from "../store/useAppStore";
 import { formatBytes, THEME_LIST, theme, useTheme } from "../theme/tokens";
 import type { HealthStatusDTO, QualityPreset } from "../types/music";
 import { YTMAuthWebViewModal } from "./YTMAuthWebViewModal";
@@ -44,6 +50,33 @@ const QUALITY_OPTIONS: { value: QualityPreset; label: string }[] = [
   { value: "original", label: "Original" },
   { value: "medium", label: "192 kbps" },
   { value: "low", label: "96 kbps" },
+];
+
+const YTM_QUALITY_OPTIONS: { value: YTMAudioQuality; label: string }[] = [
+  { value: "auto", label: "Auto (Opus)" },
+  { value: "high", label: "Max Bitrate" },
+  { value: "saver", label: "Data Saver" },
+];
+
+const CACHE_LIMIT_OPTIONS = [
+  { value: 250, label: "250 MB" },
+  { value: 500, label: "500 MB" },
+  { value: 1024, label: "1 GB" },
+];
+
+const EQ_BAND_LABELS = ["60Hz", "230Hz", "910Hz", "3.6k", "14k"];
+const EQ_PRESETS: {
+  id: EqPresetId;
+  label: string;
+  bands: number[];
+  bass: number;
+  loudness: number;
+}[] = [
+  { id: "flat", label: "Flat", bands: [0, 0, 0, 0, 0], bass: 0, loudness: 0 },
+  { id: "bass", label: "Bass+", bands: [6, 4, 0, 1, 2], bass: 650, loudness: 250 },
+  { id: "studio", label: "Studio", bands: [3, 1, 0, 3, 5], bass: 250, loudness: 350 },
+  { id: "vocal", label: "Vocal", bands: [-2, 1, 5, 4, 2], bass: 0, loudness: 300 },
+  { id: "midnight", label: "Late Night", bands: [4, 2, -1, 2, 4], bass: 400, loudness: 400 },
 ];
 
 interface SettingsScreenProps {
@@ -62,6 +95,17 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const wifiQuality = useAppStore((s) => s.wifiQuality);
   const cellularQuality = useAppStore((s) => s.cellularQuality);
   const offlineOnlyMode = useAppStore((s) => s.offlineOnlyMode);
+  const ytmAudioQuality = useAppStore((s) => s.ytmAudioQuality);
+  const sponsorBlockEnabled = useAppStore((s) => s.sponsorBlockEnabled);
+  const autoRadioEnabled = useAppStore((s) => s.autoRadioEnabled);
+  const volumeNormalizationEnabled = useAppStore((s) => s.volumeNormalizationEnabled);
+  const autoCacheEnabled = useAppStore((s) => s.autoCacheEnabled);
+  const autoCacheLimitMb = useAppStore((s) => s.autoCacheLimitMb);
+  const eqEnabled = useAppStore((s) => s.eqEnabled);
+  const eqPreset = useAppStore((s) => s.eqPreset);
+  const eqBands = useAppStore((s) => s.eqBands);
+  const bassBoostStrength = useAppStore((s) => s.bassBoostStrength);
+  const loudnessGainMb = useAppStore((s) => s.loudnessGainMb);
   const crossfadeEnabled = useAppStore((s) => s.crossfadeEnabled);
   const crossfadeSeconds = useAppStore((s) => s.crossfadeSeconds);
   const themeId = useAppStore((s) => s.themeId);
@@ -73,6 +117,17 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const setWifiQuality = useAppStore((s) => s.setWifiQuality);
   const setCellularQuality = useAppStore((s) => s.setCellularQuality);
   const setOfflineOnlyMode = useAppStore((s) => s.setOfflineOnlyMode);
+  const setYtmAudioQuality = useAppStore((s) => s.setYtmAudioQuality);
+  const setSponsorBlockEnabled = useAppStore((s) => s.setSponsorBlockEnabled);
+  const setAutoRadioEnabled = useAppStore((s) => s.setAutoRadioEnabled);
+  const setVolumeNormalizationEnabled = useAppStore((s) => s.setVolumeNormalizationEnabled);
+  const setAutoCacheEnabled = useAppStore((s) => s.setAutoCacheEnabled);
+  const setAutoCacheLimitMb = useAppStore((s) => s.setAutoCacheLimitMb);
+  const setEqEnabled = useAppStore((s) => s.setEqEnabled);
+  const setEqPreset = useAppStore((s) => s.setEqPreset);
+  const setEqBand = useAppStore((s) => s.setEqBand);
+  const setBassBoostStrength = useAppStore((s) => s.setBassBoostStrength);
+  const setLoudnessGainMb = useAppStore((s) => s.setLoudnessGainMb);
   const setCrossfade = useAppStore((s) => s.setCrossfade);
   const setThemeId = useAppStore((s) => s.setThemeId);
   const setDynamicAlbumGlow = useAppStore((s) => s.setDynamicAlbumGlow);
@@ -380,8 +435,208 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           <Wifi size={18} color={theme.colors.accent.secondary} />
           <Text style={styles.cardTitle}>Streaming Quality</Text>
         </View>
-        {renderQualitySelector("On Wi-Fi", wifiQuality, setWifiQuality)}
-        {renderQualitySelector("On Cellular", cellularQuality, setCellularQuality)}
+        <View style={styles.qualityBlock}>
+          <Text style={styles.subLabel}>YouTube Music Audio Format</Text>
+          <View style={styles.segmentRow}>
+            {YTM_QUALITY_OPTIONS.map((opt) => {
+              const active = ytmAudioQuality === opt.value;
+              return (
+                <Pressable
+                  key={opt.value}
+                  onPress={() => setYtmAudioQuality(opt.value)}
+                  style={[styles.segmentBtn, active && styles.segmentBtnActive]}
+                >
+                  <Text style={[styles.segmentText, active && styles.segmentTextActive]}>
+                    {opt.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+        {!isStandaloneYtm && renderQualitySelector("Server on Wi-Fi", wifiQuality, setWifiQuality)}
+        {!isStandaloneYtm && renderQualitySelector("Server on Cellular", cellularQuality, setCellularQuality)}
+      </View>
+
+      {/* Smart Playback (Auto-Radio, SponsorBlock, Loudness Normalization) */}
+      <View style={styles.card}>
+        <View style={styles.cardHeader}>
+          <Radio size={18} color={activeTheme.colors.accent.default} />
+          <Text style={styles.cardTitle}>Smart Playback</Text>
+        </View>
+
+        <View style={styles.switchRow}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.rowPrimary}>Auto-Radio Queue</Text>
+            <Text style={styles.rowSecondary}>
+              Automatically queue matching Up Next songs when a track finishes
+            </Text>
+          </View>
+          <Switch
+            value={autoRadioEnabled}
+            onValueChange={setAutoRadioEnabled}
+            trackColor={{ false: "#27272A", true: activeTheme.colors.accent.default }}
+            thumbColor="#FAFAFA"
+          />
+        </View>
+
+        <View style={styles.switchRow}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.rowPrimary}>SponsorBlock Intro/Skit Skip</Text>
+            <Text style={styles.rowSecondary}>
+              Auto-skip non-music intros and talking skits on music videos
+            </Text>
+          </View>
+          <Switch
+            value={sponsorBlockEnabled}
+            onValueChange={setSponsorBlockEnabled}
+            trackColor={{ false: "#27272A", true: activeTheme.colors.accent.default }}
+            thumbColor="#FAFAFA"
+          />
+        </View>
+
+        <View style={[styles.switchRow, { marginBottom: 0 }]}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.rowPrimary}>Loudness Normalization</Text>
+            <Text style={styles.rowSecondary}>
+              Balance volume across tracks using YouTube loudness metadata
+            </Text>
+          </View>
+          <Switch
+            value={volumeNormalizationEnabled}
+            onValueChange={setVolumeNormalizationEnabled}
+            trackColor={{ false: "#27272A", true: activeTheme.colors.accent.default }}
+            thumbColor="#FAFAFA"
+          />
+        </View>
+      </View>
+
+      {/* Hardware Equalizer & Audio DSP */}
+      <View style={styles.card}>
+        <View style={styles.cardHeader}>
+          <Sliders size={18} color={theme.colors.accent.success} />
+          <Text style={styles.cardTitle}>Equalizer &amp; Audio DSP</Text>
+        </View>
+
+        <View style={styles.switchRow}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.rowPrimary}>Enable Audio Effects</Text>
+            <Text style={styles.rowSecondary}>
+              5-band hardware EQ, Bass Boost &amp; studio clarity gain
+            </Text>
+          </View>
+          <Switch
+            value={eqEnabled}
+            onValueChange={(val) => {
+              setEqEnabled(val);
+              setTimeout(() => syncHardwareEq().catch(() => {}), 0);
+            }}
+            trackColor={{ false: "#27272A", true: activeTheme.colors.accent.default }}
+            thumbColor="#FAFAFA"
+          />
+        </View>
+
+        <View style={[styles.segmentRow, { marginBottom: 12, flexWrap: "wrap" }]}>
+          {EQ_PRESETS.map((p) => {
+            const active = eqPreset === p.id;
+            return (
+              <Pressable
+                key={p.id}
+                onPress={() => {
+                  setEqPreset(p.id, p.bands, p.bass, p.loudness);
+                  setTimeout(() => syncHardwareEq().catch(() => {}), 0);
+                }}
+                style={[styles.segmentBtn, active && styles.segmentBtnActive]}
+              >
+                <Text style={[styles.segmentText, active && styles.segmentTextActive]}>
+                  {p.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
+        {EQ_BAND_LABELS.map((label, idx) => {
+          const val = eqBands[idx] ?? 0;
+          return (
+            <View key={label} style={styles.stepperRow}>
+              <Text style={styles.subLabel}>{label}</Text>
+              <View style={styles.stepperControls}>
+                <Pressable
+                  onPress={() => {
+                    setEqBand(idx, val - 1);
+                    setTimeout(() => syncHardwareEq().catch(() => {}), 0);
+                  }}
+                  style={styles.stepBtn}
+                >
+                  <Minus size={14} color={theme.colors.text.primary} />
+                </Pressable>
+                <Text style={styles.stepValue}>
+                  {val > 0 ? `+${val}` : `${val}`} dB
+                </Text>
+                <Pressable
+                  onPress={() => {
+                    setEqBand(idx, val + 1);
+                    setTimeout(() => syncHardwareEq().catch(() => {}), 0);
+                  }}
+                  style={styles.stepBtn}
+                >
+                  <Plus size={14} color={theme.colors.text.primary} />
+                </Pressable>
+              </View>
+            </View>
+          );
+        })}
+
+        <View style={styles.stepperRow}>
+          <Text style={styles.subLabel}>Bass Boost</Text>
+          <View style={styles.stepperControls}>
+            <Pressable
+              onPress={() => {
+                setBassBoostStrength(bassBoostStrength - 100);
+                setTimeout(() => syncHardwareEq().catch(() => {}), 0);
+              }}
+              style={styles.stepBtn}
+            >
+              <Minus size={14} color={theme.colors.text.primary} />
+            </Pressable>
+            <Text style={styles.stepValue}>{Math.round(bassBoostStrength / 10)}%</Text>
+            <Pressable
+              onPress={() => {
+                setBassBoostStrength(bassBoostStrength + 100);
+                setTimeout(() => syncHardwareEq().catch(() => {}), 0);
+              }}
+              style={styles.stepBtn}
+            >
+              <Plus size={14} color={theme.colors.text.primary} />
+            </Pressable>
+          </View>
+        </View>
+
+        <View style={styles.stepperRow}>
+          <Text style={styles.subLabel}>Studio Clarity Boost</Text>
+          <View style={styles.stepperControls}>
+            <Pressable
+              onPress={() => {
+                setLoudnessGainMb(loudnessGainMb - 150);
+                setTimeout(() => syncHardwareEq().catch(() => {}), 0);
+              }}
+              style={styles.stepBtn}
+            >
+              <Minus size={14} color={theme.colors.text.primary} />
+            </Pressable>
+            <Text style={styles.stepValue}>+{(loudnessGainMb / 100).toFixed(1)} dB</Text>
+            <Pressable
+              onPress={() => {
+                setLoudnessGainMb(loudnessGainMb + 150);
+                setTimeout(() => syncHardwareEq().catch(() => {}), 0);
+              }}
+              style={styles.stepBtn}
+            >
+              <Plus size={14} color={theme.colors.text.primary} />
+            </Pressable>
+          </View>
+        </View>
       </View>
 
       {/* Offline Mode & Phone Cache Manager */}
@@ -403,6 +658,43 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             thumbColor="#FAFAFA"
           />
         </View>
+
+        <View style={styles.switchRow}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.rowPrimary}>Auto-Cache Played Songs</Text>
+            <Text style={styles.rowSecondary}>
+              Cache tracks in background for subway/offline zero-buffer replay
+            </Text>
+          </View>
+          <Switch
+            value={autoCacheEnabled}
+            onValueChange={setAutoCacheEnabled}
+            trackColor={{ false: "#27272A", true: activeTheme.colors.accent.default }}
+            thumbColor="#FAFAFA"
+          />
+        </View>
+
+        {autoCacheEnabled && (
+          <View style={styles.qualityBlock}>
+            <Text style={styles.subLabel}>Auto-Cache Storage Limit</Text>
+            <View style={styles.segmentRow}>
+              {CACHE_LIMIT_OPTIONS.map((opt) => {
+                const active = autoCacheLimitMb === opt.value;
+                return (
+                  <Pressable
+                    key={opt.value}
+                    onPress={() => setAutoCacheLimitMb(opt.value)}
+                    style={[styles.segmentBtn, active && styles.segmentBtnActive]}
+                  >
+                    <Text style={[styles.segmentText, active && styles.segmentTextActive]}>
+                      {opt.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+        )}
 
         <View style={styles.cacheSummary}>
           <Text style={styles.rowPrimary}>

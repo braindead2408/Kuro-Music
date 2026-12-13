@@ -211,6 +211,9 @@ export interface ResolvedPlaybackStream {
   url: string;
   headers?: Record<string, string>;
   userAgent?: string;
+  mimeType?: string;
+  contentLength?: number;
+  loudnessDb?: number;
   durationSeconds?: number;
 }
 
@@ -222,11 +225,15 @@ export async function resolvePlaybackStream(
     if (!track.ytmVideoId) {
       throw new Error("Track is missing YouTube Music video ID");
     }
-    const stream = await ytmDirect.resolveAudioStream(track.ytmVideoId);
+    const ytmQuality = useAppStore.getState().ytmAudioQuality;
+    const stream = await ytmDirect.resolveAudioStream(track.ytmVideoId, ytmQuality);
     return {
       url: stream.url,
       headers: stream.headers,
       userAgent: stream.headers["User-Agent"],
+      mimeType: stream.mimeType,
+      contentLength: stream.contentLength,
+      loudnessDb: stream.loudnessDb,
       durationSeconds: stream.durationSeconds,
     };
   }
@@ -662,6 +669,26 @@ export const kuroApi = {
       return;
     }
     await apiClient.post(`/api/ytm/rate/${videoId}`, { rating });
+  },
+
+  async getYtmWatchNextRadio(videoId: string, limit = 16): Promise<UnifiedTrack[]> {
+    const items = await ytmDirect.getWatchNextRadio(
+      videoId,
+      isStandaloneYtm ? useAppStore.getState().ytmSession : null,
+      limit
+    );
+    return items.map(mapYTMTrackToUnified);
+  },
+
+  async importSpotifyPlaylist(
+    url: string,
+    onProgress?: (matched: number, total: number, currentTitle: string) => void
+  ): Promise<YTMPlaylistDetailDTO> {
+    return ytmDirect.importSpotifyPlaylist(
+      url,
+      isStandaloneYtm ? useAppStore.getState().ytmSession : null,
+      onProgress
+    );
   },
 
   async addYtmPlaylistItems(playlistId: string, videoIds: string[]): Promise<void> {

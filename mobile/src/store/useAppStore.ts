@@ -12,6 +12,9 @@ import type {
   UnifiedTrack,
 } from "../types/music";
 
+export type YTMAudioQuality = "auto" | "high" | "saver";
+export type EqPresetId = "flat" | "bass" | "studio" | "vocal" | "midnight" | "custom";
+
 export interface LocalPlaylistRecord {
   id: string;
   name: string;
@@ -26,6 +29,20 @@ interface AppState {
   wifiQuality: QualityPreset;
   cellularQuality: QualityPreset;
   offlineOnlyMode: boolean;
+
+  ytmAudioQuality: YTMAudioQuality;
+  sponsorBlockEnabled: boolean;
+  autoRadioEnabled: boolean;
+  volumeNormalizationEnabled: boolean;
+  autoCacheEnabled: boolean;
+  autoCacheLimitMb: number;
+  autoCachedKeys: string[];
+
+  eqEnabled: boolean;
+  eqPreset: EqPresetId;
+  eqBands: number[];
+  bassBoostStrength: number;
+  loudnessGainMb: number;
 
   crossfadeEnabled: boolean;
   crossfadeSeconds: number;
@@ -54,6 +71,7 @@ interface AppState {
   ambientPalette: AmbientPalette;
   isNowPlayingOpen: boolean;
   jamRoom: JamRoomState | null;
+  sleepTimerEndsAt: number | null; // epoch ms, -1 = end of track, null = off
 
   // Profile actions
   upsertProfile: (profile: ServerProfile) => void;
@@ -66,6 +84,20 @@ interface AppState {
   setWifiQuality: (q: QualityPreset) => void;
   setCellularQuality: (q: QualityPreset) => void;
   setOfflineOnlyMode: (enabled: boolean) => void;
+  setYtmAudioQuality: (q: YTMAudioQuality) => void;
+  setSponsorBlockEnabled: (enabled: boolean) => void;
+  setAutoRadioEnabled: (enabled: boolean) => void;
+  setVolumeNormalizationEnabled: (enabled: boolean) => void;
+  setAutoCacheEnabled: (enabled: boolean) => void;
+  setAutoCacheLimitMb: (mb: number) => void;
+  recordAutoCachedKey: (key: string) => void;
+  removeAutoCachedKey: (key: string) => void;
+  setEqEnabled: (enabled: boolean) => void;
+  setEqPreset: (preset: EqPresetId, bands?: number[], bass?: number, loudness?: number) => void;
+  setEqBand: (index: number, db: number) => void;
+  setBassBoostStrength: (strength: number) => void;
+  setLoudnessGainMb: (mb: number) => void;
+  setSleepTimerEndsAt: (endsAt: number | null) => void;
   setCrossfade: (enabled: boolean, seconds: number) => void;
   setThemeId: (themeId: AppThemeId) => void;
   setDynamicAlbumGlow: (enabled: boolean) => void;
@@ -110,6 +142,20 @@ export const useAppStore = create<AppState>()(
       cellularQuality: "medium",
       offlineOnlyMode: false,
 
+      ytmAudioQuality: "auto",
+      sponsorBlockEnabled: true,
+      autoRadioEnabled: true,
+      volumeNormalizationEnabled: true,
+      autoCacheEnabled: true,
+      autoCacheLimitMb: 500,
+      autoCachedKeys: [],
+
+      eqEnabled: false,
+      eqPreset: "flat",
+      eqBands: [0, 0, 0, 0, 0],
+      bassBoostStrength: 0,
+      loudnessGainMb: 0,
+
       crossfadeEnabled: true,
       crossfadeSeconds: 4,
 
@@ -136,6 +182,7 @@ export const useAppStore = create<AppState>()(
       ambientPalette: { primary: "#8B5CF6", secondary: "#1E1B4B" },
       isNowPlayingOpen: false,
       jamRoom: null,
+      sleepTimerEndsAt: null,
 
       upsertProfile: (profile) =>
         set((state) => {
@@ -183,6 +230,47 @@ export const useAppStore = create<AppState>()(
       setWifiQuality: (wifiQuality) => set({ wifiQuality }),
       setCellularQuality: (cellularQuality) => set({ cellularQuality }),
       setOfflineOnlyMode: (offlineOnlyMode) => set({ offlineOnlyMode }),
+      setYtmAudioQuality: (ytmAudioQuality) => set({ ytmAudioQuality }),
+      setSponsorBlockEnabled: (sponsorBlockEnabled) => set({ sponsorBlockEnabled }),
+      setAutoRadioEnabled: (autoRadioEnabled) => set({ autoRadioEnabled }),
+      setVolumeNormalizationEnabled: (volumeNormalizationEnabled) =>
+        set({ volumeNormalizationEnabled }),
+      setAutoCacheEnabled: (autoCacheEnabled) => set({ autoCacheEnabled }),
+      setAutoCacheLimitMb: (autoCacheLimitMb) => set({ autoCacheLimitMb }),
+      recordAutoCachedKey: (key) =>
+        set((state) => ({
+          autoCachedKeys: [...state.autoCachedKeys.filter((k) => k !== key), key],
+        })),
+      removeAutoCachedKey: (key) =>
+        set((state) => ({
+          autoCachedKeys: state.autoCachedKeys.filter((k) => k !== key),
+        })),
+      setEqEnabled: (eqEnabled) => set({ eqEnabled }),
+      setEqPreset: (eqPreset, bands, bass, loudness) =>
+        set((state) => ({
+          eqPreset,
+          ...(bands ? { eqBands: bands } : {}),
+          ...(bass !== undefined ? { bassBoostStrength: bass } : {}),
+          ...(loudness !== undefined ? { loudnessGainMb: loudness } : {}),
+          eqEnabled: eqPreset === "flat" ? state.eqEnabled : true,
+        })),
+      setEqBand: (index, db) =>
+        set((state) => {
+          const next = [...state.eqBands];
+          next[index] = Math.max(-12, Math.min(12, db));
+          return { eqBands: next, eqPreset: "custom", eqEnabled: true };
+        }),
+      setBassBoostStrength: (bassBoostStrength) =>
+        set({
+          bassBoostStrength: Math.max(0, Math.min(1000, bassBoostStrength)),
+          eqEnabled: true,
+        }),
+      setLoudnessGainMb: (loudnessGainMb) =>
+        set({
+          loudnessGainMb: Math.max(0, Math.min(1500, loudnessGainMb)),
+          eqEnabled: true,
+        }),
+      setSleepTimerEndsAt: (sleepTimerEndsAt) => set({ sleepTimerEndsAt }),
       setCrossfade: (crossfadeEnabled, seconds) =>
         set({
           crossfadeEnabled,
@@ -312,6 +400,18 @@ export const useAppStore = create<AppState>()(
         wifiQuality: state.wifiQuality,
         cellularQuality: state.cellularQuality,
         offlineOnlyMode: state.offlineOnlyMode,
+        ytmAudioQuality: state.ytmAudioQuality,
+        sponsorBlockEnabled: state.sponsorBlockEnabled,
+        autoRadioEnabled: state.autoRadioEnabled,
+        volumeNormalizationEnabled: state.volumeNormalizationEnabled,
+        autoCacheEnabled: state.autoCacheEnabled,
+        autoCacheLimitMb: state.autoCacheLimitMb,
+        autoCachedKeys: state.autoCachedKeys,
+        eqEnabled: state.eqEnabled,
+        eqPreset: state.eqPreset,
+        eqBands: state.eqBands,
+        bassBoostStrength: state.bassBoostStrength,
+        loudnessGainMb: state.loudnessGainMb,
         crossfadeEnabled: state.crossfadeEnabled,
         crossfadeSeconds: state.crossfadeSeconds,
         themeId: state.themeId,

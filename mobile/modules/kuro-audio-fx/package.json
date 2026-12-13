@@ -1,0 +1,6 @@
+{
+  "name": "kuro-audio-fx",
+  "version": "1.0.0",
+  "description": "Native hardware Equalizer/BassBoost and high-res Story Card renderer for Kuro Music",
+  "main": "index.ts"
+}

@@ -1,5 +1,7 @@
 import axios from "axios";
+import { Platform } from "react-native";
 import { upgradeHdCoverUrl } from "../api/client";
+import type { YTMAudioQuality } from "../store/useAppStore";
 import type {
   YTMAuthStatusDTO,
   YTMHomeHubDTO,
@@ -34,6 +36,8 @@ export interface ResolvedYtmAudioStream {
   url: string;
   headers: Record<string, string>;
   mimeType: string;
+  contentLength?: number;
+  loudnessDb?: number;
   durationSeconds?: number;
   expiresAt: number;
 }
@@ -623,16 +627,6 @@ function extractStreamExpiry(url: string, fallbackSeconds = 14400): number {
 
 async function probeStreamReachable(url: string, userAgent: string): Promise<boolean> {
   try {
-    const res = await fetch(url, {
-      method: "GET",
-      headers: {
-        "User-Agent": userAgent,
-        Range: "bytes=0-1023",
-      },
-    });
-    if (res.status !== 200 && res.status !== 206) {
-      return false;
-    }
     const midRes = await fetch(url, {
       method: "GET",
       headers: {
@@ -647,12 +641,56 @@ async function probeStreamReachable(url: string, userAgent: string): Promise<boo
   }
 }
 
+export function extractSpotifyEmbedTarget(rawUrl: string): {
+  type: "playlist" | "album" | "track";
+  id: string;
+} | null {
+  const match = rawUrl
+    .trim()
+    .match(/open\.spotify\.com\/(?:intl-[a-z-]+\/)?(playlist|album|track)\/([a-zA-Z0-9]+)/i);
+  if (!match?.[1] || !match?.[2]) return null;
+  return {
+    type: match[1].toLowerCase() as "playlist" | "album" | "track",
+    id: match[2],
+  };
+}
+
+function parsePanelVideo(item: JsonObj): YTMTrackDTO | null {
+  const videoId = typeof item.videoId === "string" ? item.videoId : null;
+  if (!videoId) return null;
+  const title = runsToText(item.title) || "Unknown Track";
+  const bylineRuns = asArr(asObj(item.longBylineText ?? item.shortBylineText)?.runs)
+    .map((r) => asObj(r))
+    .filter((r): r is JsonObj => r !== null && typeof r.text === "string")
+    .map((r) => String(r.text).trim())
+    .filter((txt) => txt && txt !== "•" && txt !== "·");
+  const artist = bylineRuns[0] ?? "YouTube Music";
+  const albumCandidate = bylineRuns[1];
+  const album =
+    albumCandidate && !/^\d{4}$/.test(albumCandidate) ? albumCandidate : "YouTube Music";
+  const duration = parseDurationText(runsToText(item.lengthText));
+  const coverUrl = pickBestThumbnail(asObj(item.thumbnail)?.thumbnails);
+  return {
+    video_id: videoId,
+    title,
+    artist,
+    album,
+    duration,
+    cover_url: coverUrl,
+    is_explicit: false,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Public Standalone InnerTube Client
 // ---------------------------------------------------------------------------
 export const ytmDirect = {
   invalidateStream(videoId: string): void {
-    streamCache.delete(videoId);
+    for (const key of Array.from(streamCache.keys())) {
+      if (key === videoId || key.startsWith(`${videoId}:`)) {
+        streamCache.delete(key);
+      }
+    }
   },
 
   async connectAccount(
@@ -921,13 +959,142 @@ export const ytmDirect = {
     await postWebRemix(endpoint, { target: { videoId } }, session);
   },
 
-  async resolveAudioStream(videoId: string): Promise<ResolvedYtmAudioStream> {
-    const cached = streamCache.get(videoId);
+  async getWatchNextRadio(
+    videoId: string,
+    session?: YTMDirectSession | null,
+    limit = 16
+  ): Promise<YTMTrackDTO[]> {
+    const data = await postWebRemix(
+      "/youtubei/v1/next",
+      {
+        videoId,
+        playlistId: `RDAMVM${videoId}`,
+      },
+      session
+    );
+    const items = walkCollect(data, "playlistPanelVideoRenderer", limit * 2);
+    const out: YTMTrackDTO[] = [];
+    const seen = new Set<string>([videoId]);
+    for (const item of items) {
+      const parsed = parsePanelVideo(item);
+      if (parsed && !seen.has(parsed.video_id)) {
+        seen.add(parsed.video_id);
+        out.push(parsed);
+        if (out.length >= limit) break;
+      }
+    }
+    return out;
+  },
+
+  async importSpotifyPlaylist(
+    rawUrl: string,
+    session?: YTMDirectSession | null,
+    onProgress?: (matched: number, total: number, currentTitle: string) => void
+  ): Promise<YTMPlaylistDetailDTO> {
+    const target = extractSpotifyEmbedTarget(rawUrl);
+    if (!target) {
+      throw new Error("Paste a valid Spotify playlist, album, or track URL.");
+    }
+
+    const embedUrl = `https://open.spotify.com/embed/${target.type}/${target.id}`;
+    const res = await axios.get<string>(embedUrl, {
+      headers: { "User-Agent": DEFAULT_WEB_UA },
+      timeout: 12000,
+    });
+    const match = res.data.match(
+      /<script id="__NEXT_DATA__" type="application\/json">([\s\S]*?)<\/script>/
+    );
+    if (!match?.[1]) {
+      throw new Error("Could not read Spotify playlist metadata.");
+    }
+
+    const nextData = JSON.parse(match[1]) as JsonObj;
+    const entity = asObj(
+      asObj(asObj(asObj(nextData.props)?.pageProps)?.state)?.data
+    )?.entity;
+    const entityObj = asObj(entity);
+    const title =
+      (typeof entityObj?.name === "string" ? entityObj.name : null) ||
+      (typeof entityObj?.title === "string" ? entityObj.title : null) ||
+      "Imported Spotify Playlist";
+
+    const rawTracks = asArr(entityObj?.trackList);
+    if (rawTracks.length === 0 && target.type === "track" && entityObj) {
+      rawTracks.push(entityObj);
+    }
+
+    const queries = rawTracks
+      .map((item) => asObj(item))
+      .filter((item): item is JsonObj => item !== null)
+      .map((item) => {
+        const trackTitle = typeof item.title === "string" ? item.title : "";
+        const rawArtists = typeof item.subtitle === "string" ? item.subtitle : "";
+        const cleanArtists = rawArtists.replace(/\u00a0/g, " ").split(",")[0]?.trim() ?? "";
+        return {
+          title: trackTitle,
+          query: `${trackTitle} ${cleanArtists}`.trim(),
+        };
+      })
+      .filter((q) => q.query.length > 0)
+      .slice(0, 60);
+
+    const matched: (YTMTrackDTO | null)[] = new Array(queries.length).fill(null);
+    let cursor = 0;
+    let doneCount = 0;
+    const workers = Math.min(4, Math.max(1, queries.length));
+
+    await Promise.all(
+      Array.from({ length: workers }, async () => {
+        while (cursor < queries.length) {
+          const idx = cursor++;
+          const q = queries[idx];
+          if (!q) continue;
+          try {
+            const hits = await this.searchSongs(q.query, 1, session);
+            matched[idx] = hits[0] ?? null;
+          } catch {
+            matched[idx] = null;
+          }
+          doneCount += 1;
+          onProgress?.(doneCount, queries.length, q.title);
+        }
+      })
+    );
+
+    const tracks: YTMTrackDTO[] = [];
+    const seenVid = new Set<string>();
+    for (const item of matched) {
+      if (item && !seenVid.has(item.video_id)) {
+        seenVid.add(item.video_id);
+        tracks.push(item);
+      }
+    }
+
+    return {
+      playlist_id: `spotify_${target.id}`,
+      title,
+      description: `Imported ${tracks.length} of ${queries.length} tracks from Spotify`,
+      cover_url: tracks[0]?.cover_url ?? null,
+      track_count: tracks.length,
+      auto_mirror: false,
+      last_synced_at: null,
+      tracks,
+    };
+  },
+
+  async resolveAudioStream(
+    videoId: string,
+    quality: YTMAudioQuality = "auto"
+  ): Promise<ResolvedYtmAudioStream> {
+    const cacheKey = `${videoId}:${quality}`;
+    const cached = streamCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
       return {
         url: cached.url,
         headers: cached.headers,
         mimeType: cached.mimeType,
+        contentLength: cached.contentLength,
+        loudnessDb: cached.loudnessDb,
         durationSeconds: cached.durationSeconds,
         expiresAt: cached.expiresAt,
       };
@@ -1005,6 +1172,10 @@ export const ytmDirect = {
 
         const videoDetails = asObj(res.data.videoDetails);
         const detailDuration = Number(videoDetails?.lengthSeconds);
+        const audioConfig = asObj(asObj(res.data.playerConfig)?.audioConfig);
+        const rawLoudness = Number(audioConfig?.loudnessDb);
+        const loudnessDb = Number.isFinite(rawLoudness) ? rawLoudness : undefined;
+
         const streamingData = asObj(res.data.streamingData);
         const adaptive = asArr(streamingData?.adaptiveFormats)
           .map((f) => asObj(f))
@@ -1018,14 +1189,42 @@ export const ytmDirect = {
 
         if (adaptive.length === 0) continue;
 
-        // Prefer audio/mp4 (AAC .m4a): natively supported by both Android ExoPlayer & iOS AVPlayer
-        const mp4Formats = adaptive.filter((f) => String(f.mimeType).startsWith("audio/mp4"));
-        const pool = mp4Formats.length > 0 ? mp4Formats : adaptive;
-        pool.sort((a, b) => {
-          const ba = typeof a.bitrate === "number" ? a.bitrate : 0;
-          const bb = typeof b.bitrate === "number" ? b.bitrate : 0;
-          return bb - ba;
-        });
+        let pool: JsonObj[];
+        if (quality === "saver") {
+          pool = [...adaptive].sort((a, b) => {
+            const ba = typeof a.bitrate === "number" ? a.bitrate : 999999;
+            const bb = typeof b.bitrate === "number" ? b.bitrate : 999999;
+            return ba - bb;
+          });
+        } else if (Platform.OS === "android") {
+          // Android ExoPlayer plays Opus (itag 251, ~160kbps VBR) natively with sharper highs than 128kbps AAC
+          const opusFormats = adaptive.filter((f) =>
+            String(f.mimeType).toLowerCase().includes("opus")
+          );
+          const mp4Formats = adaptive.filter((f) =>
+            String(f.mimeType).startsWith("audio/mp4")
+          );
+          pool = opusFormats.length > 0 ? [...opusFormats, ...mp4Formats] : [...adaptive];
+          pool.sort((a, b) => {
+            const aOpus = String(a.mimeType).toLowerCase().includes("opus") ? 1 : 0;
+            const bOpus = String(b.mimeType).toLowerCase().includes("opus") ? 1 : 0;
+            if (aOpus !== bOpus) return bOpus - aOpus;
+            const ba = typeof a.bitrate === "number" ? a.bitrate : 0;
+            const bb = typeof b.bitrate === "number" ? b.bitrate : 0;
+            return bb - ba;
+          });
+        } else {
+          // iOS AVPlayer natively requires audio/mp4 (AAC .m4a)
+          const mp4Formats = adaptive.filter((f) =>
+            String(f.mimeType).startsWith("audio/mp4")
+          );
+          pool = mp4Formats.length > 0 ? mp4Formats : [...adaptive];
+          pool.sort((a, b) => {
+            const ba = typeof a.bitrate === "number" ? a.bitrate : 0;
+            const bb = typeof b.bitrate === "number" ? b.bitrate : 0;
+            return bb - ba;
+          });
+        }
 
         for (const candidate of pool) {
           if (typeof candidate.url !== "string") continue;
@@ -1039,16 +1238,21 @@ export const ytmDirect = {
               : Number.isFinite(approxSec) && approxSec > 0
                 ? approxSec
                 : undefined;
+          const rawLen = Number(candidate.contentLength);
+          const contentLength =
+            Number.isFinite(rawLen) && rawLen > 0 ? rawLen : undefined;
 
           const entry: CachedStreamEntry = {
             videoId,
             url: candidate.url,
             headers: { "User-Agent": attempt.ua },
             mimeType: String(candidate.mimeType ?? "audio/mp4"),
+            contentLength,
+            loudnessDb,
             durationSeconds,
             expiresAt: extractStreamExpiry(candidate.url),
           };
-          streamCache.set(videoId, entry);
+          streamCache.set(cacheKey, entry);
           if (streamCache.size > 200) {
             const oldestKey = streamCache.keys().next().value;
             if (oldestKey) streamCache.delete(oldestKey);
@@ -1058,6 +1262,8 @@ export const ytmDirect = {
             url: entry.url,
             headers: entry.headers,
             mimeType: entry.mimeType,
+            contentLength: entry.contentLength,
+            loudnessDb: entry.loudnessDb,
             durationSeconds: entry.durationSeconds,
             expiresAt: entry.expiresAt,
           };
