@@ -1,5 +1,5 @@
 import React from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { BlurView } from "expo-blur";
 import { Image } from "expo-image";
 import { LinearGradient } from "expo-linear-gradient";
@@ -16,12 +16,14 @@ export const MiniPlayer: React.FC = () => {
   const currentTrack = useAppStore((s) => s.currentTrack);
   const ambientPalette = useAppStore((s) => s.ambientPalette);
   const dynamicAlbumGlow = useAppStore((s) => s.dynamicAlbumGlow);
+  const loadingTrackKey = useAppStore((s) => s.loadingTrackKey);
   const setNowPlayingOpen = useAppStore((s) => s.setNowPlayingOpen);
   const playbackState = usePlaybackState();
   const progress = useProgress(500);
 
   if (!currentTrack) return null;
 
+  const isLoading = loadingTrackKey === currentTrack.key;
   const isPlaying = playbackState.state === State.Playing;
   const effectiveDuration =
     progress.duration > 0 ? progress.duration : currentTrack.duration;
@@ -39,7 +41,7 @@ export const MiniPlayer: React.FC = () => {
       style={[styles.container, { bottom: Math.max(insets.bottom, 12) + 72 }]}
     >
       <Pressable onPress={() => setNowPlayingOpen(true)} style={styles.pressWrap}>
-        <BlurView intensity={75} tint="dark" style={styles.blurCard}>
+        <BlurView intensity={Platform.OS === "ios" ? 75 : 22} tint="dark" style={styles.blurCard}>
           <LinearGradient
             colors={[activeTheme.colors.glass.playerTop, activeTheme.colors.glass.playerBottom]}
             start={{ x: 0, y: 0 }}
@@ -81,7 +83,9 @@ export const MiniPlayer: React.FC = () => {
                 hitSlop={10}
                 style={styles.ctrlBtn}
               >
-                {isPlaying ? (
+                {isLoading ? (
+                  <ActivityIndicator size="small" color={activeTheme.colors.text.primary} />
+                ) : isPlaying ? (
                   <Pause
                     size={19}
                     color={activeTheme.colors.text.primary}

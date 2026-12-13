@@ -50,6 +50,7 @@ export const YTMusicScreen: React.FC = () => {
   const [library, setLibrary] = useState<YTMLibraryDTO | null>(null);
   const [selectedMood, setSelectedMood] = useState<string | null>(null);
   const [moodPlaylists, setMoodPlaylists] = useState<YTMPlaylistSummaryDTO[]>([]);
+  const [moodLoading, setMoodLoading] = useState(false);
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -79,7 +80,7 @@ export const YTMusicScreen: React.FC = () => {
 
   useEffect(() => {
     loadHub();
-  }, [loadHub]);
+  }, [loadHub, ytmConnected]);
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -94,26 +95,24 @@ export const YTMusicScreen: React.FC = () => {
       return;
     }
     setSelectedMood(label);
+    setMoodLoading(true);
     const match = hub?.moods.find((m) =>
       m.title.toLowerCase().includes(label.toLowerCase())
     );
-    if (match) {
-      try {
+    try {
+      if (match) {
         const list = await kuroApi.getYtmMoodPlaylists(match.params);
         setMoodPlaylists(list);
-      } catch {
-        setMoodPlaylists([]);
-      }
-    } else {
-      // Fallback: search mood mixes
-      try {
+      } else {
         const tracks = await kuroApi.searchYTM(`${label} music mix`, 12);
         if (tracks.length > 0) {
           audioPlayer.playQueue(tracks, 0);
         }
-      } catch {
-        // Ignore
       }
+    } catch {
+      setMoodPlaylists([]);
+    } finally {
+      setMoodLoading(false);
     }
   };
 
@@ -202,6 +201,13 @@ export const YTMusicScreen: React.FC = () => {
             );
           })}
         </ScrollView>
+
+        {moodLoading && (
+          <ActivityIndicator
+            color={activeTheme.colors.accent.default}
+            style={{ marginBottom: 14 }}
+          />
+        )}
 
         {moodPlaylists.length > 0 && (
           <View style={styles.section}>

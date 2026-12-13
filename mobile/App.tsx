@@ -4,6 +4,7 @@ import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
 import { DarkTheme, NavigationContainer } from "@react-navigation/native";
 import { StatusBar } from "expo-status-bar";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
+import Animated, { SlideInRight, SlideOutRight } from "react-native-reanimated";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import TrackPlayer, { Event, useTrackPlayerEvents } from "react-native-track-player";
 import { AddToPlaylistModal } from "./src/components/AddToPlaylistModal";
@@ -11,6 +12,7 @@ import { CreditsModal } from "./src/components/CreditsModal";
 import { GlassTabBar } from "./src/components/GlassTabBar";
 import { MiniPlayer } from "./src/components/MiniPlayer";
 import { NowPlayingSheet } from "./src/components/NowPlayingSheet";
+import { ToastBanner } from "./src/components/ToastBanner";
 import { TrackActionsModal } from "./src/components/TrackActionsModal";
 import { ConnectScreen } from "./src/screens/ConnectScreen";
 import { HomeScreen } from "./src/screens/HomeScreen";
@@ -81,6 +83,7 @@ const MainShell: React.FC<{ onOpenConnect: () => void }> = ({ onOpenConnect }) =
   return (
     <View style={{ flex: 1, backgroundColor: activeTheme.colors.bg.base }}>
       <Tab.Navigator
+        detachInactiveScreens={false}
         tabBar={(props) => <GlassTabBar {...props} />}
         screenOptions={{
           headerShown: false,
@@ -119,7 +122,11 @@ const MainShell: React.FC<{ onOpenConnect: () => void }> = ({ onOpenConnect }) =
       <NowPlayingSheet />
 
       {settingsOpen && (
-        <View style={[StyleSheet.absoluteFill, { zIndex: 50, elevation: 24 }]}>
+        <Animated.View
+          entering={SlideInRight.duration(200)}
+          exiting={SlideOutRight.duration(180)}
+          style={[StyleSheet.absoluteFill, { zIndex: 50, elevation: 24 }]}
+        >
           <SettingsScreen
             onOpenConnect={() => {
               setSettingsOpen(false);
@@ -135,7 +142,7 @@ const MainShell: React.FC<{ onOpenConnect: () => void }> = ({ onOpenConnect }) =
             }
             onClose={() => setSettingsOpen(false)}
           />
-        </View>
+        </Animated.View>
       )}
 
       {!isStandaloneYtm && (
@@ -143,6 +150,7 @@ const MainShell: React.FC<{ onOpenConnect: () => void }> = ({ onOpenConnect }) =
       )}
       <TrackActionsModal />
       <AddToPlaylistModal />
+      <ToastBanner />
     </View>
   );
 };

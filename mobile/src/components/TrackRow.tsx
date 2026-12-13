@@ -16,7 +16,7 @@ interface TrackRowProps {
   onLongPress?: () => void;
 }
 
-export const TrackRow: React.FC<TrackRowProps> = ({
+export const TrackRow: React.FC<TrackRowProps> = React.memo(({
   track,
   isActive = false,
   onPress,
@@ -26,6 +26,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
 }) => {
   const isDownloaded = useAppStore((s) => Boolean(s.downloads[track.key]));
   const progress = useAppStore((s) => s.downloadProgress[track.key]);
+  const isLoading = useAppStore((s) => s.loadingTrackKey === track.key);
   const handleManage = onManagePress ?? (() => promptTrackManageActions(track));
 
   return (
@@ -43,8 +44,9 @@ export const TrackRow: React.FC<TrackRowProps> = ({
           <Image
             source={{ uri: track.coverThumbUrl ?? track.coverUrl ?? undefined }}
             style={styles.cover}
-            contentFit="contain"
-            transition={150}
+            contentFit="cover"
+            cachePolicy="memory-disk"
+            transition={120}
           />
         ) : (
           <View style={[styles.cover, styles.coverPlaceholder]}>
@@ -78,7 +80,9 @@ export const TrackRow: React.FC<TrackRowProps> = ({
       </View>
 
       <View style={styles.right}>
-        {track.duration > 0 ? (
+        {isLoading ? (
+          <ActivityIndicator size="small" color={theme.colors.accent.default} />
+        ) : track.duration > 0 ? (
           <Text style={styles.duration}>{formatDuration(track.duration)}</Text>
         ) : null}
         {onDownloadPress && (
@@ -116,7 +120,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
       </View>
     </Pressable>
   );
-};
+});
 
 const styles = StyleSheet.create({
   row: {

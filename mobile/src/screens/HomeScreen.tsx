@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  ActivityIndicator,
   Alert,
   Pressable,
   RefreshControl,
@@ -64,6 +65,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const [ytmPlaylistLoading, setYtmPlaylistLoading] = useState(false);
   const [history, setHistory] = useState<PlayHistoryDTO[]>([]);
   const [playlists, setPlaylists] = useState<PlaylistDTO[]>([]);
+  const [initialLoading, setInitialLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState("");
   const [creatingPlaylist, setCreatingPlaylist] = useState(false);
@@ -149,6 +151,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       setPlaylists(plRes);
     } catch {
       // Offline / transient network errors keep cached/empty view clean
+    } finally {
+      setInitialLoading(false);
     }
   }, [offlineOnlyMode, profile, ytmConnected]);
 
@@ -299,16 +303,38 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         mapPlaylistItemToUnified(item, profile?.url)
       );
       if (tracks.length === 0) {
-        Alert.alert(pl.name, "This unified playlist has no tracks yet.");
+        useAppStore.getState().showToast(`${pl.name} has no tracks yet`);
         return;
       }
-      Alert.alert(pl.name, `${tracks.length} tracks (Local + YouTube Music)`, [
+      if (isStandaloneYtm || tracks.every((t) => Boolean(t.ytmVideoId))) {
+        setActiveYtmPlaylist({
+          playlist_id: pl.id,
+          title: pl.name,
+          description: detail.description,
+          cover_url: detail.cover_urls[0] ?? tracks[0]?.coverUrl ?? null,
+          track_count: tracks.length,
+          auto_mirror: false,
+          last_synced_at: detail.updated_at,
+          tracks: tracks.map((t) => ({
+            video_id: t.ytmVideoId ?? "",
+            title: t.title,
+            artist: t.artist,
+            album: t.album,
+            duration: t.duration > 0 ? t.duration : null,
+            cover_url: t.coverUrl ?? null,
+            is_explicit: false,
+            saved_track_id: t.savedTrackId ?? null,
+          })),
+        });
+        return;
+      }
+      Alert.alert(pl.name, `${tracks.length} tracks`, [
         { text: "Play All", onPress: () => audioPlayer.playQueue(tracks, 0) },
         {
-          text: "Download All Offline",
+          text: "Download All",
           onPress: async () => {
             const count = await offlineManager.downloadPlaylist(tracks);
-            Alert.alert("Offline Ready", `Downloaded ${count}/${tracks.length} tracks.`);
+            useAppStore.getState().showToast(`Downloaded ${count}/${tracks.length} tracks`);
           },
         },
         { text: "Cancel", style: "cancel" },
@@ -571,6 +597,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               : `Top Songs in ${userRegion}`
             : "Recently Added to Server"}
       </Text>
+      {initialLoading && !offlineOnlyMode && recentTracks.length === 0 && ytmTracks.length === 0 ? (
+        <View style={{ paddingVertical: 28, alignItems: "center", gap: 8 }}>
+          <ActivityIndicator color={activeTheme.colors.accent.default} />
+          <Text style={{ color: theme.colors.text.muted, fontSize: 12.5 }}>
+            Loading music for {userRegion}...
+          </Text>
+        </View>
+      ) : null}
       {(offlineOnlyMode
         ? downloadedTracks
         : recentTracks.length > 0

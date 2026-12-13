@@ -72,6 +72,8 @@ interface AppState {
   isNowPlayingOpen: boolean;
   jamRoom: JamRoomState | null;
   sleepTimerEndsAt: number | null; // epoch ms, -1 = end of track, null = off
+  loadingTrackKey: string | null;
+  toastMessage: string | null;
 
   // Profile actions
   upsertProfile: (profile: ServerProfile) => void;
@@ -131,6 +133,8 @@ interface AppState {
   setAmbientPalette: (palette: AmbientPalette) => void;
   setNowPlayingOpen: (open: boolean) => void;
   setJamRoom: (room: JamRoomState | null) => void;
+  setLoadingTrackKey: (key: string | null) => void;
+  showToast: (message: string | null) => void;
 }
 
 export const useAppStore = create<AppState>()(
@@ -183,6 +187,8 @@ export const useAppStore = create<AppState>()(
       isNowPlayingOpen: false,
       jamRoom: null,
       sleepTimerEndsAt: null,
+      loadingTrackKey: null,
+      toastMessage: null,
 
       upsertProfile: (profile) =>
         set((state) => {
@@ -390,6 +396,8 @@ export const useAppStore = create<AppState>()(
       setAmbientPalette: (ambientPalette) => set({ ambientPalette }),
       setNowPlayingOpen: (isNowPlayingOpen) => set({ isNowPlayingOpen }),
       setJamRoom: (jamRoom) => set({ jamRoom }),
+      setLoadingTrackKey: (loadingTrackKey) => set({ loadingTrackKey }),
+      showToast: (toastMessage) => set({ toastMessage }),
     }),
     {
       name: "kuro-music-store-v1",

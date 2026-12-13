@@ -51,7 +51,7 @@ export const AddToPlaylistModal: React.FC = () => {
     setSavingId(pl.id);
     try {
       await kuroApi.addTrackToPlaylist(pl.id, track);
-      Alert.alert("Added to Playlist", `"${track.title}" added to ${pl.name}.`);
+      useAppStore.getState().showToast(`Added to ${pl.name}`);
       close();
     } catch {
       Alert.alert("Error", "Could not add track to playlist.");
@@ -67,7 +67,7 @@ export const AddToPlaylistModal: React.FC = () => {
     try {
       const created = await kuroApi.createPlaylist(clean);
       await kuroApi.addTrackToPlaylist(created.id, track);
-      Alert.alert("Playlist Created", `Added "${track.title}" to ${created.name}.`);
+      useAppStore.getState().showToast(`Created "${created.name}" & added track`);
       close();
     } catch {
       Alert.alert("Error", "Could not create playlist.");

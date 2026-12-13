@@ -2,10 +2,10 @@ import React, { useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  BackHandler,
   Dimensions,
   Modal,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -32,9 +32,11 @@ import {
   SkipForward,
   Trash2,
 } from "lucide-react-native";
-import { Gesture, GestureDetector } from "react-native-gesture-handler";
+import { Gesture, GestureDetector, ScrollView } from "react-native-gesture-handler";
 import Animated, {
   runOnJS,
+  SlideInDown,
+  SlideOutDown,
   useAnimatedStyle,
   useSharedValue,
   withSpring,
@@ -67,6 +69,7 @@ export const NowPlayingSheet: React.FC = () => {
   const ytmConnected = useAppStore((s) => s.ytmConnected);
   const jamRoom = useAppStore((s) => s.jamRoom);
   const sleepTimerEndsAt = useAppStore((s) => s.sleepTimerEndsAt);
+  const loadingTrackKey = useAppStore((s) => s.loadingTrackKey);
   const isDownloaded = useAppStore((s) =>
     currentTrack ? Boolean(s.downloads[currentTrack.key]) : false
   );
@@ -95,11 +98,15 @@ export const NowPlayingSheet: React.FC = () => {
   const [previewTime, setPreviewTime] = useState<number | null>(null);
 
   useEffect(() => {
-    if (isOpen) {
-      translateY.value = withSpring(0, { damping: 24, stiffness: 220 });
-      audioPlayer.getRepeatMode().then(setRepeatMode);
-    }
-  }, [isOpen, translateY]);
+    if (!isOpen) return;
+    translateY.value = 0;
+    audioPlayer.getRepeatMode().then(setRepeatMode);
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      setOpen(false);
+      return true;
+    });
+    return () => sub.remove();
+  }, [isOpen, translateY, setOpen]);
 
   useEffect(() => {
     setSavedToServerDone(Boolean(currentTrack?.savedTrackId));
@@ -128,7 +135,7 @@ export const NowPlayingSheet: React.FC = () => {
   }, [lyrics, progress.position]);
 
   const sheetDismissGesture = Gesture.Pan()
-    .activeOffsetY([10, 999])
+    .activeOffsetY([24, 999])
     .onUpdate((e) => {
       if (e.translationY > 0) {
         translateY.value = e.translationY;
@@ -136,11 +143,11 @@ export const NowPlayingSheet: React.FC = () => {
     })
     .onEnd((e) => {
       if (e.translationY > 140 || e.velocityY > 900) {
-        translateY.value = withTiming(SCREEN_HEIGHT, { duration: 220 }, () => {
+        translateY.value = withTiming(SCREEN_HEIGHT, { duration: 180 }, () => {
           runOnJS(setOpen)(false);
         });
       } else {
-        translateY.value = withSpring(0, { damping: 22, stiffness: 240 });
+        translateY.value = withSpring(0, { damping: 22, stiffness: 260 });
       }
     });
 
@@ -220,8 +227,9 @@ export const NowPlayingSheet: React.FC = () => {
     }
   };
 
-  if (!currentTrack) return null;
+  if (!isOpen || !currentTrack) return null;
 
+  const isTrackLoading = loadingTrackKey === currentTrack.key;
   const glowPrimary = dynamicAlbumGlow
     ? ambientPalette.primary
     : activeTheme.colors.accent.default;
@@ -237,12 +245,13 @@ export const NowPlayingSheet: React.FC = () => {
       : lyrics?.synced[0]?.text ?? null;
 
   return (
-    <Modal
-      visible={isOpen}
-      animationType="slide"
-      transparent
-      statusBarTranslucent
-      onRequestClose={() => setOpen(false)}
+    <Animated.View
+      entering={SlideInDown.duration(220)}
+      exiting={SlideOutDown.duration(180)}
+      style={[
+        StyleSheet.absoluteFill,
+        { zIndex: 45, elevation: 20, backgroundColor: activeTheme.colors.bg.base },
+      ]}
     >
       <GestureDetector gesture={sheetDismissGesture}>
         <Animated.View
@@ -509,7 +518,9 @@ export const NowPlayingSheet: React.FC = () => {
                 }}
                 style={[styles.playButton, { backgroundColor: activeTheme.colors.text.primary }]}
               >
-                {isPlaying ? (
+                {isTrackLoading ? (
+                  <ActivityIndicator size="small" color={activeTheme.colors.bg.base} />
+                ) : isPlaying ? (
                   <Pause
                     size={26}
                     color={activeTheme.colors.bg.base}
@@ -823,7 +834,7 @@ export const NowPlayingSheet: React.FC = () => {
           </Pressable>
         </Pressable>
       </Modal>
-    </Modal>
+    </Animated.View>
   );
 };
 

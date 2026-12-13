@@ -110,11 +110,17 @@ export const TrackActionsModal: React.FC = () => {
           {!isDownloaded ? (
             <Pressable
               onPress={() =>
-                runAndClose(() =>
-                  offlineManager.downloadTrack(track).catch(() => {
-                    Alert.alert("Download Failed", "Could not save track offline.");
-                  })
-                )
+                runAndClose(() => {
+                  useAppStore.getState().showToast(`Downloading: ${track.title}`);
+                  offlineManager
+                    .downloadTrack(track)
+                    .then(() => {
+                      useAppStore.getState().showToast(`Saved Offline: ${track.title}`);
+                    })
+                    .catch(() => {
+                      Alert.alert("Download Failed", "Could not save track offline.");
+                    });
+                })
               }
               style={styles.actionRow}
             >
@@ -126,6 +132,7 @@ export const TrackActionsModal: React.FC = () => {
               onPress={() =>
                 runAndClose(async () => {
                   await offlineManager.removeDownload(track.key);
+                  useAppStore.getState().showToast("Removed from device");
                   opts?.onRemovedFromDevice?.(track);
                 })
               }

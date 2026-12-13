@@ -36,6 +36,8 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
   const offlineOnlyMode = useAppStore((s) => s.offlineOnlyMode);
   const downloads = useAppStore((s) => s.downloads);
   const jamRoom = useAppStore((s) => s.jamRoom);
+  const ytmConnected = useAppStore((s) => s.ytmConnected);
+  const localFavorites = useAppStore((s) => s.localFavorites);
 
   const [tab, setTab] = useState<"server" | "downloaded">(
     offlineOnlyMode ? "downloaded" : "server"
@@ -73,7 +75,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
 
   useEffect(() => {
     loadLibrary();
-  }, [loadLibrary]);
+  }, [loadLibrary, ytmConnected, localFavorites]);
 
   const onRefresh = async () => {
     setRefreshing(true);

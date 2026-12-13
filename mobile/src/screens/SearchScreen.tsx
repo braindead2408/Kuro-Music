@@ -169,6 +169,8 @@ export const SearchScreen: React.FC = () => {
           data={combinedResults}
           estimatedItemSize={68}
           keyExtractor={(item) => item.key}
+          keyboardDismissMode="on-drag"
+          keyboardShouldPersistTaps="handled"
           contentContainerStyle={{ paddingHorizontal: 14, paddingBottom: 175 }}
           renderItem={({ item, index }) => (
             <TrackRow

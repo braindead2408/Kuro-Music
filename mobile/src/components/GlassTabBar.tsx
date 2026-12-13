@@ -1,5 +1,5 @@
 import React from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { BlurView } from "expo-blur";
 import { LinearGradient } from "expo-linear-gradient";
 import type { BottomTabBarProps } from "@react-navigation/bottom-tabs";
@@ -21,7 +21,7 @@ export const GlassTabBar: React.FC<BottomTabBarProps> = ({
       style={[styles.wrapper, { paddingBottom: Math.max(insets.bottom, 12) }]}
     >
       <BlurView
-        intensity={75}
+        intensity={Platform.OS === "ios" ? 75 : 22}
         tint="dark"
         style={[styles.blurPill, { borderColor: activeTheme.colors.glass.border }]}
       >

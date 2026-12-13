@@ -21,6 +21,7 @@ import { extractAmbientPalette } from "../theme/tokens";
 import type { QualityPreset, UnifiedTrack } from "../types/music";
 
 let playerInitialized = false;
+let playRequestSeq = 0;
 let crossfadeTimer: ReturnType<typeof setInterval> | null = null;
 let lastRampedTrackKey: string | null = null;
 let activeSkipSegments: SkipSegment[] = [];
@@ -288,85 +289,115 @@ export const audioPlayer = {
 
   async playQueue(tracks: UnifiedTrack[], startIndex = 0): Promise<void> {
     if (tracks.length === 0) return;
-    await this.setup();
-    const quality = await resolveQualityForConnection();
+    const reqId = ++playRequestSeq;
+    const safeIdx = Math.max(0, Math.min(startIndex, tracks.length - 1));
+    const immediateTrack = tracks[safeIdx];
 
-    if (isStandaloneYtm) {
-      const safeStart = Math.max(0, Math.min(startIndex, tracks.length - 1));
-      const rotated = [
-        ...tracks.slice(safeStart),
-        ...tracks.slice(0, safeStart),
-      ].slice(0, 30);
-
-      const firstTrack = rotated[0];
-      if (!firstTrack) return;
-
-      const firstResolved = await toRNTPTrackAsync(firstTrack, quality);
-      if (firstResolved) {
-        await TrackPlayer.reset();
-        await TrackPlayer.add([firstResolved.rntp]);
-        await TrackPlayer.play();
-        useAppStore.getState().setQueue([firstResolved.unified]);
-        await this.syncActiveTrack(firstResolved.unified);
-
-        if (rotated.length > 1) {
-          const rest = await resolveTracksBatch(rotated.slice(1), quality);
-          const validRest = rest.filter((p): p is ResolvedTrackPair => p !== null);
-          if (validRest.length > 0 && useAppStore.getState().currentTrack?.key === firstResolved.unified.key) {
-            await TrackPlayer.add(validRest.map((p) => p.rntp));
-            useAppStore
-              .getState()
-              .setQueue([firstResolved.unified, ...validRest.map((p) => p.unified)]);
-          }
+    if (immediateTrack) {
+      const store = useAppStore.getState();
+      store.setCurrentTrack(immediateTrack);
+      store.setLoadingTrackKey(immediateTrack.key);
+      extractAmbientPalette(immediateTrack.coverUrl).then((palette) => {
+        if (playRequestSeq === reqId) {
+          useAppStore.getState().setAmbientPalette(palette);
         }
+      });
+    }
+
+    try {
+      await this.setup();
+      const quality = await resolveQualityForConnection();
+
+      if (isStandaloneYtm) {
+        const rotated = [
+          ...tracks.slice(safeIdx),
+          ...tracks.slice(0, safeIdx),
+        ].slice(0, 30);
+
+        const firstTrack = rotated[0];
+        if (!firstTrack) return;
+
+        const firstResolved = await toRNTPTrackAsync(firstTrack, quality);
+        if (reqId !== playRequestSeq) return;
+
+        if (firstResolved) {
+          await TrackPlayer.reset();
+          await TrackPlayer.add([firstResolved.rntp]);
+          await TrackPlayer.play();
+          useAppStore.getState().setLoadingTrackKey(null);
+          useAppStore.getState().setQueue([firstResolved.unified]);
+          await this.syncActiveTrack(firstResolved.unified);
+
+          if (rotated.length > 1) {
+            const rest = await resolveTracksBatch(rotated.slice(1), quality);
+            if (reqId !== playRequestSeq) return;
+            const validRest = rest.filter((p): p is ResolvedTrackPair => p !== null);
+            if (
+              validRest.length > 0 &&
+              useAppStore.getState().currentTrack?.key === firstResolved.unified.key
+            ) {
+              await TrackPlayer.add(validRest.map((p) => p.rntp));
+              useAppStore
+                .getState()
+                .setQueue([firstResolved.unified, ...validRest.map((p) => p.unified)]);
+            }
+          }
+          return;
+        }
+
+        const fallbackResolved = (await resolveTracksBatch(rotated, quality)).filter(
+          (p): p is ResolvedTrackPair => p !== null
+        );
+        if (reqId !== playRequestSeq) return;
+        if (fallbackResolved.length === 0) {
+          Alert.alert("Playback Error", "Could not load an audio stream for this track.");
+          return;
+        }
+        await TrackPlayer.reset();
+        await TrackPlayer.add(fallbackResolved.map((p) => p.rntp));
+        await TrackPlayer.play();
+        useAppStore.getState().setLoadingTrackKey(null);
+        useAppStore.getState().setQueue(fallbackResolved.map((p) => p.unified));
+        await this.syncActiveTrack(fallbackResolved[0]!.unified);
         return;
       }
 
-      // If starting track itself failed, resolve batch and play first valid
-      const fallbackResolved = (await resolveTracksBatch(rotated, quality)).filter(
-        (p): p is ResolvedTrackPair => p !== null
-      );
-      if (fallbackResolved.length === 0) {
-        Alert.alert("Playback Error", "Could not load an audio stream for this track.");
+      const resolved = await resolveTracksBatch(tracks, quality);
+      if (reqId !== playRequestSeq) return;
+      const rntpTracks: Track[] = [];
+      const validUnified: UnifiedTrack[] = [];
+      let mappedStartIndex = 0;
+
+      resolved.forEach((pair, idx) => {
+        if (!pair) return;
+        if (idx === startIndex) {
+          mappedStartIndex = rntpTracks.length;
+        }
+        rntpTracks.push(pair.rntp);
+        validUnified.push(pair.unified);
+      });
+
+      if (rntpTracks.length === 0) {
+        Alert.alert("Playback Error", "Could not play selected track.");
         return;
       }
+
       await TrackPlayer.reset();
-      await TrackPlayer.add(fallbackResolved.map((p) => p.rntp));
-      await TrackPlayer.play();
-      useAppStore.getState().setQueue(fallbackResolved.map((p) => p.unified));
-      await this.syncActiveTrack(fallbackResolved[0]!.unified);
-      return;
-    }
-
-    const resolved = await resolveTracksBatch(tracks, quality);
-    const rntpTracks: Track[] = [];
-    const validUnified: UnifiedTrack[] = [];
-    let mappedStartIndex = 0;
-
-    resolved.forEach((pair, idx) => {
-      if (!pair) return;
-      if (idx === startIndex) {
-        mappedStartIndex = rntpTracks.length;
+      await TrackPlayer.add(rntpTracks);
+      if (mappedStartIndex > 0 && mappedStartIndex < rntpTracks.length) {
+        await TrackPlayer.skip(mappedStartIndex);
       }
-      rntpTracks.push(pair.rntp);
-      validUnified.push(pair.unified);
-    });
+      await TrackPlayer.play();
 
-    if (rntpTracks.length === 0) {
-      Alert.alert("Playback Error", "Could not play selected track.");
-      return;
+      const active = validUnified[mappedStartIndex] ?? validUnified[0]!;
+      useAppStore.getState().setLoadingTrackKey(null);
+      useAppStore.getState().setQueue(validUnified);
+      await this.syncActiveTrack(active);
+    } finally {
+      if (reqId === playRequestSeq) {
+        useAppStore.getState().setLoadingTrackKey(null);
+      }
     }
-
-    await TrackPlayer.reset();
-    await TrackPlayer.add(rntpTracks);
-    if (mappedStartIndex > 0 && mappedStartIndex < rntpTracks.length) {
-      await TrackPlayer.skip(mappedStartIndex);
-    }
-    await TrackPlayer.play();
-
-    const active = validUnified[mappedStartIndex] ?? validUnified[0]!;
-    useAppStore.getState().setQueue(validUnified);
-    await this.syncActiveTrack(active);
   },
 
   async playSingle(track: UnifiedTrack): Promise<void> {
@@ -392,6 +423,7 @@ export const audioPlayer = {
     const nextQueue = [...queue];
     nextQueue.splice(insertIdx, 0, resolved.unified);
     useAppStore.getState().setQueue(nextQueue);
+    useAppStore.getState().showToast(`Playing Next: ${track.title}`);
     return true;
   },
 
@@ -410,6 +442,7 @@ export const audioPlayer = {
     }
     await TrackPlayer.add([resolved.rntp]);
     useAppStore.getState().setQueue([...queue, resolved.unified]);
+    useAppStore.getState().showToast(`Added to Queue: ${track.title}`);
     return true;
   },
 
@@ -466,6 +499,7 @@ export const audioPlayer = {
           if (intro) {
             lastSkippedBoundary = intro.end;
             TrackPlayer.seekTo(intro.end).catch(() => {});
+            useAppStore.getState().showToast("Skipped non-music intro");
           }
         });
       }
