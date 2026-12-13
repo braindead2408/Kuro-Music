@@ -192,8 +192,11 @@ async function toRNTPTrackAsync(
       resolved.durationSeconds && resolved.durationSeconds > 0 && track.duration <= 0
         ? resolved.durationSeconds
         : track.duration;
+    const updatedQuality = resolved.qualityLabel ?? track.qualityLabel;
     const unified: UnifiedTrack =
-      updatedDuration !== track.duration ? { ...track, duration: updatedDuration } : track;
+      updatedDuration !== track.duration || updatedQuality !== track.qualityLabel
+        ? { ...track, duration: updatedDuration, qualityLabel: updatedQuality }
+        : track;
 
     return {
       unified,

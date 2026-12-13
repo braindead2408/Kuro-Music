@@ -36,6 +36,7 @@ export interface ResolvedYtmAudioStream {
   url: string;
   headers: Record<string, string>;
   mimeType: string;
+  qualityLabel: string;
   contentLength?: number;
   loudnessDb?: number;
   durationSeconds?: number;
@@ -625,6 +626,35 @@ function extractStreamExpiry(url: string, fallbackSeconds = 14400): number {
   return now + fallbackSeconds * 1000;
 }
 
+function formatAudioQualityLabel(
+  mimeType: string,
+  bitrate?: number,
+  itag?: number
+): string {
+  const lower = mimeType.toLowerCase();
+  const codec = lower.includes("opus")
+    ? "OPUS"
+    : lower.includes("mp4a")
+      ? "AAC"
+      : "AUDIO";
+  const kbps =
+    bitrate && bitrate > 0
+      ? Math.round(bitrate / 1000)
+      : itag === 141 || itag === 774
+        ? 256
+        : itag === 251
+          ? 160
+          : itag === 140
+            ? 128
+            : 0;
+  return kbps > 0 ? `${codec} ${kbps}kbps` : codec;
+}
+
+const IOS_MUSIC_UA =
+  "com.google.ios.youtubemusic/7.04 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+const ANDROID_MUSIC_UA =
+  "com.google.android.apps.youtube.music/7.03.52 (Linux; U; Android 14) gzip";
+
 async function probeStreamReachable(url: string, userAgent: string): Promise<boolean> {
   try {
     const midRes = await fetch(url, {
@@ -1084,15 +1114,17 @@ export const ytmDirect = {
 
   async resolveAudioStream(
     videoId: string,
-    quality: YTMAudioQuality = "auto"
+    quality: YTMAudioQuality = "auto",
+    session?: YTMDirectSession | null
   ): Promise<ResolvedYtmAudioStream> {
-    const cacheKey = `${videoId}:${quality}`;
+    const cacheKey = `${videoId}:${quality}:${session ? "auth" : "anon"}`;
     const cached = streamCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
       return {
         url: cached.url,
         headers: cached.headers,
         mimeType: cached.mimeType,
+        qualityLabel: cached.qualityLabel,
         contentLength: cached.contentLength,
         loudnessDb: cached.loudnessDb,
         durationSeconds: cached.durationSeconds,
@@ -1104,10 +1136,58 @@ export const ytmDirect = {
     const { hl, gl } = detectUserRegion();
 
     const attempts: {
+      endpoint: string;
       ua: string;
+      headers?: Record<string, string>;
       client: Record<string, unknown>;
-    }[] = [
+    }[] = [];
+
+    if (session?.cookies && quality !== "saver") {
+      const authHeaders = buildWebRemixHeaders(session);
+      attempts.push(
+        {
+          endpoint: `${YTM_ORIGIN}/youtubei/v1/player?prettyPrint=false`,
+          ua: ANDROID_MUSIC_UA,
+          headers: {
+            ...authHeaders,
+            "User-Agent": ANDROID_MUSIC_UA,
+          },
+          client: {
+            clientName: "ANDROID_MUSIC",
+            clientVersion: "7.03.52",
+            androidSdkVersion: 34,
+            osName: "Android",
+            osVersion: "14",
+            hl,
+            gl,
+            ...(visitorData ? { visitorData } : {}),
+          },
+        },
+        {
+          endpoint: `${YTM_ORIGIN}/youtubei/v1/player?prettyPrint=false`,
+          ua: IOS_MUSIC_UA,
+          headers: {
+            ...authHeaders,
+            "User-Agent": IOS_MUSIC_UA,
+          },
+          client: {
+            clientName: "IOS_MUSIC",
+            clientVersion: "7.04",
+            deviceMake: "Apple",
+            deviceModel: "iPhone16,2",
+            osName: "iPhone",
+            osVersion: "18.3.2.22D82",
+            hl,
+            gl,
+            ...(visitorData ? { visitorData } : {}),
+          },
+        }
+      );
+    }
+
+    attempts.push(
       {
+        endpoint: `${YT_WWW_ORIGIN}/youtubei/v1/player?prettyPrint=false`,
         ua: VISIONOS_UA,
         client: {
           clientName: "VISIONOS",
@@ -1122,6 +1202,7 @@ export const ytmDirect = {
         },
       },
       {
+        endpoint: `${YT_WWW_ORIGIN}/youtubei/v1/player?prettyPrint=false`,
         ua: IOS_PRODUCER_UA,
         client: {
           clientName: "IOS_PRODUCER",
@@ -1136,6 +1217,7 @@ export const ytmDirect = {
         },
       },
       {
+        endpoint: `${YT_WWW_ORIGIN}/youtubei/v1/player?prettyPrint=false`,
         ua: ANDROID_VR_UA,
         client: {
           clientName: "ANDROID_VR",
@@ -1149,13 +1231,13 @@ export const ytmDirect = {
           gl,
           ...(visitorData ? { visitorData } : {}),
         },
-      },
-    ];
+      }
+    );
 
     for (const attempt of attempts) {
       try {
         const res = await axios.post<JsonObj>(
-          `${YT_WWW_ORIGIN}/youtubei/v1/player?prettyPrint=false`,
+          attempt.endpoint,
           {
             context: { client: attempt.client },
             videoId,
@@ -1165,6 +1247,7 @@ export const ytmDirect = {
               "User-Agent": attempt.ua,
               "Content-Type": "application/json",
               ...(visitorData ? { "X-Goog-Visitor-Id": visitorData } : {}),
+              ...(attempt.headers ?? {}),
             },
             timeout: 12000,
           }
@@ -1197,24 +1280,27 @@ export const ytmDirect = {
             return ba - bb;
           });
         } else if (Platform.OS === "android") {
-          // Android ExoPlayer plays Opus (itag 251, ~160kbps VBR) natively with sharper highs than 128kbps AAC
+          // Prefer Premium 256kbps (itag 774/141) first, then Opus (251) > AAC (140)
           const opusFormats = adaptive.filter((f) =>
             String(f.mimeType).toLowerCase().includes("opus")
           );
           const mp4Formats = adaptive.filter((f) =>
             String(f.mimeType).startsWith("audio/mp4")
           );
-          pool = opusFormats.length > 0 ? [...opusFormats, ...mp4Formats] : [...adaptive];
+          pool = [...opusFormats, ...mp4Formats];
+          if (pool.length === 0) pool = [...adaptive];
           pool.sort((a, b) => {
+            const ba = typeof a.bitrate === "number" ? a.bitrate : 0;
+            const bb = typeof b.bitrate === "number" ? b.bitrate : 0;
+            // If bitrate differs noticeably (>25kbps, e.g. 256k Premium vs 160k free), prefer higher bitrate
+            if (Math.abs(bb - ba) > 25000) return bb - ba;
             const aOpus = String(a.mimeType).toLowerCase().includes("opus") ? 1 : 0;
             const bOpus = String(b.mimeType).toLowerCase().includes("opus") ? 1 : 0;
             if (aOpus !== bOpus) return bOpus - aOpus;
-            const ba = typeof a.bitrate === "number" ? a.bitrate : 0;
-            const bb = typeof b.bitrate === "number" ? b.bitrate : 0;
             return bb - ba;
           });
         } else {
-          // iOS AVPlayer natively requires audio/mp4 (AAC .m4a)
+          // iOS AVPlayer requires audio/mp4 (AAC .m4a): prefers itag 141 (256k) > itag 140 (128k)
           const mp4Formats = adaptive.filter((f) =>
             String(f.mimeType).startsWith("audio/mp4")
           );
@@ -1241,12 +1327,17 @@ export const ytmDirect = {
           const rawLen = Number(candidate.contentLength);
           const contentLength =
             Number.isFinite(rawLen) && rawLen > 0 ? rawLen : undefined;
+          const mimeType = String(candidate.mimeType ?? "audio/mp4");
+          const bitrate = typeof candidate.bitrate === "number" ? candidate.bitrate : undefined;
+          const itag = typeof candidate.itag === "number" ? candidate.itag : undefined;
+          const qualityLabel = formatAudioQualityLabel(mimeType, bitrate, itag);
 
           const entry: CachedStreamEntry = {
             videoId,
             url: candidate.url,
             headers: { "User-Agent": attempt.ua },
-            mimeType: String(candidate.mimeType ?? "audio/mp4"),
+            mimeType,
+            qualityLabel,
             contentLength,
             loudnessDb,
             durationSeconds,
@@ -1262,6 +1353,7 @@ export const ytmDirect = {
             url: entry.url,
             headers: entry.headers,
             mimeType: entry.mimeType,
+            qualityLabel: entry.qualityLabel,
             contentLength: entry.contentLength,
             loudnessDb: entry.loudnessDb,
             durationSeconds: entry.durationSeconds,

@@ -164,7 +164,7 @@ export function mapYTMTrackToUnified(dto: YTMTrackDTO): UnifiedTrack {
     duration: dto.duration ?? 0,
     coverUrl: dto.cover_url ?? null,
     coverThumbUrl: dto.cover_url ?? null,
-    qualityLabel: dto.saved_track_id ? "SAVED LOCAL" : "OPUS 160kbps",
+    qualityLabel: dto.saved_track_id ? "SAVED LOCAL" : "YT MUSIC",
     savedTrackId: dto.saved_track_id ?? null,
   };
 }
@@ -185,7 +185,7 @@ export function mapPlaylistItemToUnified(
     duration: item.duration ?? 0,
     coverUrl: resolveCoverUrl(item.cover_url, serverUrl),
     coverThumbUrl: resolveCoverUrl(item.cover_url, serverUrl),
-    qualityLabel: isLocal ? "LOCAL" : "OPUS 160kbps",
+    qualityLabel: isLocal ? "LOCAL" : "YT MUSIC",
   };
 }
 
@@ -212,6 +212,7 @@ export interface ResolvedPlaybackStream {
   headers?: Record<string, string>;
   userAgent?: string;
   mimeType?: string;
+  qualityLabel?: string;
   contentLength?: number;
   loudnessDb?: number;
   durationSeconds?: number;
@@ -225,13 +226,18 @@ export async function resolvePlaybackStream(
     if (!track.ytmVideoId) {
       throw new Error("Track is missing YouTube Music video ID");
     }
-    const ytmQuality = useAppStore.getState().ytmAudioQuality;
-    const stream = await ytmDirect.resolveAudioStream(track.ytmVideoId, ytmQuality);
+    const { ytmAudioQuality, ytmSession } = useAppStore.getState();
+    const stream = await ytmDirect.resolveAudioStream(
+      track.ytmVideoId,
+      ytmAudioQuality,
+      ytmSession
+    );
     return {
       url: stream.url,
       headers: stream.headers,
       userAgent: stream.headers["User-Agent"],
       mimeType: stream.mimeType,
+      qualityLabel: stream.qualityLabel,
       contentLength: stream.contentLength,
       loudnessDb: stream.loudnessDb,
       durationSeconds: stream.durationSeconds,

@@ -54,7 +54,6 @@ interface AppState {
   ytmAccountLabel: string | null;
   ytmSession: YTMDirectSession | null;
   ytmOnboardingDismissed: boolean;
-  creditsPopupShown: boolean;
   playlistPickerTrack: UnifiedTrack | null;
   trackActionSheet: { track: UnifiedTrack; opts?: TrackManageOptions } | null;
 
@@ -106,7 +105,6 @@ interface AppState {
   setYtmAuthState: (connected: boolean, label?: string | null) => void;
   setYtmSession: (session: YTMDirectSession | null) => void;
   setYtmOnboardingDismissed: (dismissed: boolean) => void;
-  setCreditsPopupShown: (shown: boolean) => void;
   setPlaylistPickerTrack: (track: UnifiedTrack | null) => void;
   setTrackActionSheet: (
     payload: { track: UnifiedTrack; opts?: TrackManageOptions } | null
@@ -170,7 +168,6 @@ export const useAppStore = create<AppState>()(
       ytmAccountLabel: null,
       ytmSession: null,
       ytmOnboardingDismissed: false,
-      creditsPopupShown: false,
       playlistPickerTrack: null,
       trackActionSheet: null,
 
@@ -295,7 +292,6 @@ export const useAppStore = create<AppState>()(
         })),
       setYtmOnboardingDismissed: (ytmOnboardingDismissed) =>
         set({ ytmOnboardingDismissed }),
-      setCreditsPopupShown: (creditsPopupShown) => set({ creditsPopupShown }),
       setPlaylistPickerTrack: (playlistPickerTrack) => set({ playlistPickerTrack }),
       setTrackActionSheet: (trackActionSheet) => set({ trackActionSheet }),
       updateTrackDuration: (key, duration) =>
@@ -428,7 +424,6 @@ export const useAppStore = create<AppState>()(
         ytmAccountLabel: state.ytmAccountLabel,
         ytmSession: state.ytmSession,
         ytmOnboardingDismissed: state.ytmOnboardingDismissed,
-        creditsPopupShown: state.creditsPopupShown,
         localPlaylists: state.localPlaylists,
         localFavorites: state.localFavorites,
         localHistory: state.localHistory,

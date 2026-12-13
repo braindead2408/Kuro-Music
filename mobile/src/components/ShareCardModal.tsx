@@ -141,7 +141,7 @@ export const ShareCardModal: React.FC<ShareCardModalProps> = ({
               <KuroLogo size={26} />
               <View>
                 <Text style={[styles.brandName, { color: glowPrimary }]}>KURO MUSIC</Text>
-                <Text style={styles.credit}>Created with ❤️ by Tanmay N</Text>
+                <Text style={styles.credit}>Ad-Free Minimalist Player</Text>
               </View>
             </View>
           </LinearGradient>

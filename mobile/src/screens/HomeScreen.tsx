@@ -238,7 +238,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         duration: h.duration ?? 0,
         coverUrl: resolveCoverUrl(h.cover_url, profile?.url),
         coverThumbUrl: resolveCoverUrl(h.cover_url, profile?.url),
-        qualityLabel: h.source_type === "local" ? "SERVER" : "OPUS 160kbps",
+        qualityLabel: h.source_type === "local" ? "SERVER" : "YT MUSIC",
       });
     }
     return out;

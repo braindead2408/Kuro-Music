@@ -302,7 +302,7 @@ class KuroAudioFxModule : Module() {
         textSize = 26f
         textAlign = Paint.Align.CENTER
       }
-      canvas.drawText("Created with love by Tanmay N", width / 2f, height - 245f, creditPaint)
+      canvas.drawText("Ad-Free Minimalist Player", width / 2f, height - 245f, creditPaint)
 
       val outFile = File(Uri.parse(destUriStr).path ?: throw IllegalArgumentException("Invalid destUri"))
       outFile.parentFile?.mkdirs()

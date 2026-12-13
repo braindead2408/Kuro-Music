@@ -198,6 +198,7 @@ export const offlineManager = {
         track: {
           ...track,
           duration: updatedDuration,
+          qualityLabel: resolved.qualityLabel ?? track.qualityLabel,
           coverUrl: coverLocalUri ?? track.coverUrl,
           coverThumbUrl: coverLocalUri ?? track.coverThumbUrl,
         },

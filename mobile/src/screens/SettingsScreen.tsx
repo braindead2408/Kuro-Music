@@ -27,7 +27,6 @@ import {
 import { ScrollView } from "react-native-gesture-handler";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { kuroApi } from "../api/client";
-import { DeveloperSupportLinks } from "../components/DeveloperSupportLinks";
 import { isStandaloneYtm } from "../config/variant";
 import { syncHardwareEq } from "../services/audioPlayer";
 import { offlineManager } from "../services/offlineManager";
@@ -840,23 +839,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             <Text style={styles.secondaryBtnText}>Check for OTA Update</Text>
           )}
         </Pressable>
-      </View>
-
-      {/* Developer Support */}
-      <View
-        style={[
-          styles.card,
-          {
-            backgroundColor: activeTheme.colors.bg.elevated,
-            borderColor: activeTheme.colors.glass.borderSubtle,
-          },
-        ]}
-      >
-        <View style={styles.cardHeader}>
-          <Palette size={18} color="#EF4444" />
-          <Text style={styles.cardTitle}>Developer Support</Text>
-        </View>
-        <DeveloperSupportLinks />
       </View>
 
       </ScrollView>

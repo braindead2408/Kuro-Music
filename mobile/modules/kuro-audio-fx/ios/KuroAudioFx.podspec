@@ -9,7 +9,7 @@ Pod::Spec.new do |s|
   s.description    = package['description']
   s.license        = 'MIT'
   s.author         = 'Kuro-Music'
-  s.homepage       = 'https://github.com/braindead2408/Kuro-Music'
+  s.homepage       = 'https://github.com/your-org/Kuro-Music'
   s.platforms      = { :ios => '15.1' }
   s.swift_version  = '5.4'
   s.source         = { git: '' }

@@ -8,7 +8,6 @@ import Animated, { SlideInRight, SlideOutRight } from "react-native-reanimated";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import TrackPlayer, { Event, useTrackPlayerEvents } from "react-native-track-player";
 import { AddToPlaylistModal } from "./src/components/AddToPlaylistModal";
-import { CreditsModal } from "./src/components/CreditsModal";
 import { GlassTabBar } from "./src/components/GlassTabBar";
 import { MiniPlayer } from "./src/components/MiniPlayer";
 import { NowPlayingSheet } from "./src/components/NowPlayingSheet";
@@ -201,7 +200,6 @@ export default function App() {
             <MainShell onOpenConnect={() => setShowConnectModal(true)} />
           )}
         </NavigationContainer>
-        <CreditsModal />
       </SafeAreaProvider>
     </GestureHandlerRootView>
   );
