@@ -119,7 +119,7 @@ Kuro-Music supports two mobile builds configured in [mobile/app.config.ts](mobil
 1. **Self-Hosted Edition (`main` branch, `KURO_APP_VARIANT=selfhosted`):** Connects to your self-hosted Kuro-Music FastAPI server, streams lossless local library + YouTube Music, supports Jam Sessions, and syncs playlists/offline cache.
 2. **Standalone YT Music Edition (`standalone-ytm` branch, `KURO_APP_VARIANT=standalone`):** Works completely standalone with **no server required** — streams & caches YouTube Music directly on the device with 1-click Google sign-in.
 
-> `react-native-track-player`, `react-native-image-colors`, and `kuro-cookie-bridge` require a native build rather than Expo Go.
+> `react-native-track-player`, `react-native-image-colors`, `kuro-cookie-bridge`, and `kuro-audio-fx` require a native build rather than Expo Go.
 
 ```bash
 cd mobile
@@ -143,3 +143,15 @@ Run TypeScript check:
 cd mobile
 npm run typecheck
 ```
+
+---
+
+## Disclaimer & Legal Notice
+
+Kuro-Music is an open-source, non-commercial OLED music player and self-hosted media ecosystem built for personal use.
+
+- **No Hosted Media:** Kuro-Music and its maintainers do **not** host, upload, distribute, or provide access to any copyrighted audio files or media content.
+- **User Responsibility:** All local files, self-hosted libraries, and third-party public endpoints accessed through the application are initiated solely by the user. Users are strictly responsible for complying with all applicable copyright laws and third-party Terms of Service in their jurisdiction.
+- **Trademarks:** All product names, logos, and brands (including YouTube Music and Spotify) belong to their respective owners. Kuro-Music is an independent open-source project and is not affiliated with, endorsed by, or sponsored by Google LLC or Spotify AB.
+- **As-Is Software:** This software is provided "as is", without warranty of any kind.
+
