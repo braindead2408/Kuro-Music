@@ -19,6 +19,7 @@ import {
   Radio,
   RefreshCw,
   Server,
+  ShieldCheck,
   Sliders,
   Trash2,
   Wifi,
@@ -839,6 +840,30 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             <Text style={styles.secondaryBtnText}>Check for OTA Update</Text>
           )}
         </Pressable>
+      </View>
+
+      {/* Disclaimer & Legal Notice */}
+      <View
+        style={[
+          styles.card,
+          {
+            backgroundColor: activeTheme.colors.bg.elevated,
+            borderColor: activeTheme.colors.glass.borderSubtle,
+          },
+        ]}
+      >
+        <View style={styles.cardHeader}>
+          <ShieldCheck size={18} color={theme.colors.text.secondary} />
+          <Text style={styles.cardTitle}>Disclaimer &amp; Legal Notice</Text>
+        </View>
+        <Text style={styles.rowSecondary}>
+          Kuro-Music is an open-source, non-commercial music player built for personal use.
+        </Text>
+        <Text style={[styles.rowSecondary, { marginTop: 8, lineHeight: 18 }]}>
+          • No Hosted Media: Kuro-Music does not host, upload, or distribute any audio files.
+          {"\n"}• User Responsibility: All self-hosted libraries and third-party public endpoints accessed through the app are initiated solely by the user, who is responsible for complying with local copyright laws and platform Terms of Service.
+          {"\n"}• Trademarks: Product names and brands (including YouTube Music and Spotify) belong to their respective owners. Kuro-Music is not affiliated with or endorsed by Google LLC or Spotify AB.
+        </Text>
       </View>
 
       </ScrollView>
