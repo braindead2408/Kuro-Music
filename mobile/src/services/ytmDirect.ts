@@ -1,6 +1,7 @@
 import axios from "axios";
 import { Platform } from "react-native";
 import { upgradeHdCoverUrl } from "../api/client";
+import { telemetry } from "./telemetry";
 import type { YTMAudioQuality } from "../store/useAppStore";
 import type {
   YTMAuthStatusDTO,
@@ -41,6 +42,10 @@ export interface ResolvedYtmAudioStream {
   loudnessDb?: number;
   durationSeconds?: number;
   expiresAt: number;
+  clientUsed?: string;
+  bitrateKbps?: number;
+  codec?: string;
+  isPremium?: boolean;
 }
 
 interface CachedStreamEntry extends ResolvedYtmAudioStream {
@@ -1117,9 +1122,20 @@ export const ytmDirect = {
     quality: YTMAudioQuality = "auto",
     session?: YTMDirectSession | null
   ): Promise<ResolvedYtmAudioStream> {
+    const startedAt = Date.now();
     const cacheKey = `${videoId}:${quality}:${session ? "auth" : "anon"}`;
     const cached = streamCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
+      telemetry.track({
+        type: "ytm_resolve",
+        client: cached.clientUsed ?? "CACHE",
+        latency_ms: Math.max(1, Date.now() - startedAt),
+        bitrate_kbps: cached.bitrateKbps,
+        codec: cached.codec,
+        quality,
+        cache_hit: true,
+        success: true,
+      });
       return {
         url: cached.url,
         headers: cached.headers,
@@ -1129,6 +1145,10 @@ export const ytmDirect = {
         loudnessDb: cached.loudnessDb,
         durationSeconds: cached.durationSeconds,
         expiresAt: cached.expiresAt,
+        clientUsed: cached.clientUsed,
+        bitrateKbps: cached.bitrateKbps,
+        codec: cached.codec,
+        isPremium: cached.isPremium,
       };
     }
 
@@ -1331,6 +1351,15 @@ export const ytmDirect = {
           const bitrate = typeof candidate.bitrate === "number" ? candidate.bitrate : undefined;
           const itag = typeof candidate.itag === "number" ? candidate.itag : undefined;
           const qualityLabel = formatAudioQualityLabel(mimeType, bitrate, itag);
+          const bitrateKbps = bitrate ? Math.round(bitrate / 1000) : undefined;
+          const lowerMime = mimeType.toLowerCase();
+          const codec = lowerMime.includes("opus")
+            ? "OPUS"
+            : lowerMime.includes("mp4a") || lowerMime.includes("mp4")
+              ? "AAC"
+              : "AUDIO";
+          const clientUsed = String(attempt.client.clientName ?? "YTM");
+          const isPremium = itag === 141 || itag === 774 || (bitrateKbps !== undefined && bitrateKbps >= 220);
 
           const entry: CachedStreamEntry = {
             videoId,
@@ -1342,12 +1371,27 @@ export const ytmDirect = {
             loudnessDb,
             durationSeconds,
             expiresAt: extractStreamExpiry(candidate.url),
+            clientUsed,
+            bitrateKbps,
+            codec,
+            isPremium,
           };
           streamCache.set(cacheKey, entry);
           if (streamCache.size > 200) {
             const oldestKey = streamCache.keys().next().value;
             if (oldestKey) streamCache.delete(oldestKey);
           }
+
+          telemetry.track({
+            type: "ytm_resolve",
+            client: clientUsed,
+            latency_ms: Math.max(1, Date.now() - startedAt),
+            bitrate_kbps: bitrateKbps,
+            codec,
+            quality,
+            cache_hit: false,
+            success: true,
+          });
 
           return {
             url: entry.url,
@@ -1358,13 +1402,36 @@ export const ytmDirect = {
             loudnessDb: entry.loudnessDb,
             durationSeconds: entry.durationSeconds,
             expiresAt: entry.expiresAt,
+            clientUsed: entry.clientUsed,
+            bitrateKbps: entry.bitrateKbps,
+            codec: entry.codec,
+            isPremium: entry.isPremium,
           };
         }
-      } catch {
+      } catch (err) {
+        telemetry.track({
+          type: "ytm_resolve",
+          client: String(attempt.client.clientName ?? "YTM"),
+          latency_ms: Math.max(1, Date.now() - startedAt),
+          quality,
+          cache_hit: false,
+          success: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
         // Try next InnerTube client
       }
     }
 
+    telemetry.track({
+      type: "ytm_resolve",
+      client: "ALL_FAILED",
+      latency_ms: Math.max(1, Date.now() - startedAt),
+      quality,
+      cache_hit: false,
+      success: false,
+      track_key: `ytm:${videoId}`,
+      error: `All clients failed for ${videoId}`,
+    });
     throw new Error(`Could not resolve playable audio stream for track ${videoId}`);
   },
 };

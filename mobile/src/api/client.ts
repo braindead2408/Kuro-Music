@@ -216,6 +216,10 @@ export interface ResolvedPlaybackStream {
   contentLength?: number;
   loudnessDb?: number;
   durationSeconds?: number;
+  clientUsed?: string;
+  bitrateKbps?: number;
+  codec?: string;
+  isPremium?: boolean;
 }
 
 export async function resolvePlaybackStream(
@@ -241,9 +245,16 @@ export async function resolvePlaybackStream(
       contentLength: stream.contentLength,
       loudnessDb: stream.loudnessDb,
       durationSeconds: stream.durationSeconds,
+      clientUsed: stream.clientUsed,
+      bitrateKbps: stream.bitrateKbps,
+      codec: stream.codec,
+      isPremium: stream.isPremium,
     };
   }
-  return { url: buildStreamUrl(track, quality) };
+  return {
+    url: buildStreamUrl(track, quality),
+    clientUsed: "LOCAL_SERVER",
+  };
 }
 
 /**

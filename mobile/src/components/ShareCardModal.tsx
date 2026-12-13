@@ -19,6 +19,7 @@ import {
   shareNativeImageUri,
 } from "../../modules/kuro-audio-fx";
 import { useAppStore } from "../store/useAppStore";
+import { telemetry } from "../services/telemetry";
 import { theme, useTheme } from "../theme/tokens";
 import type { UnifiedTrack } from "../types/music";
 import { KuroLogo } from "./KuroLogo";
@@ -55,6 +56,12 @@ export const ShareCardModal: React.FC<ShareCardModalProps> = ({
   const handleShare = async () => {
     if (sharing) return;
     setSharing(true);
+    telemetry.track({
+      type: "share_card",
+      track_key: track.key,
+      title: track.title,
+      artist: track.artist,
+    });
     const caption = cleanQuote
       ? `"${cleanQuote}"\n\n♪ ${track.title} — ${track.artist}\nPlayed on Kuro Music`
       : `Listening to ${track.title} — ${track.artist} on Kuro Music`;

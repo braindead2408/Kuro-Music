@@ -12,3 +12,9 @@ export const APP_VARIANT: KuroAppVariant =
     : DEFAULT_APP_VARIANT;
 
 export const isStandaloneYtm = APP_VARIANT === "standalone";
+
+const rawTelemetry = Constants.expoConfig?.extra?.telemetryUrl;
+export const TELEMETRY_ENDPOINT_URL: string | null =
+  typeof rawTelemetry === "string" && rawTelemetry.trim().startsWith("http")
+    ? rawTelemetry.trim().replace(/\/+$/, "")
+    : null;

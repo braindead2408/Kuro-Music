@@ -23,6 +23,10 @@ export default (_ctx: ConfigContext): ExpoConfig => {
   const bundleId =
     process.env.EXPO_BUNDLE_ID?.trim() ||
     (isStandalone ? "app.kuromusic.ytm" : "app.kuromusic.mobile");
+  const telemetryUrl =
+    process.env.KURO_TELEMETRY_URL?.trim() ||
+    process.env.EXPO_PUBLIC_TELEMETRY_URL?.trim() ||
+    undefined;
 
   return {
     name: isStandalone ? "Kuro YT Music" : "Kuro Music",
@@ -94,6 +98,7 @@ export default (_ctx: ConfigContext): ExpoConfig => {
     ],
     extra: {
       appVariant,
+      ...(telemetryUrl ? { telemetryUrl } : {}),
       ...(projectId ? { eas: { projectId } } : {}),
     },
     web: {

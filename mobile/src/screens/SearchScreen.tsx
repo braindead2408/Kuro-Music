@@ -16,6 +16,7 @@ import { isStandaloneYtm } from "../config/variant";
 import { TrackRow } from "../components/TrackRow";
 import { audioPlayer } from "../services/audioPlayer";
 import { offlineManager } from "../services/offlineManager";
+import { telemetry } from "../services/telemetry";
 import { promptTrackManageActions } from "../services/trackActions";
 import { getActiveProfile, useAppStore } from "../store/useAppStore";
 import { theme, useTheme } from "../theme/tokens";
@@ -72,6 +73,7 @@ export const SearchScreen: React.FC = () => {
         if (!cancelled) {
           setServerResults(srv);
           setYtmResults(ytm);
+          telemetry.track({ type: "search", query: q });
         }
       } finally {
         if (!cancelled) setLoading(false);

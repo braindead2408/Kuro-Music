@@ -54,6 +54,8 @@ interface AppState {
   ytmAccountLabel: string | null;
   ytmSession: YTMDirectSession | null;
   ytmOnboardingDismissed: boolean;
+  analyticsEnabled: boolean;
+  analyticsInstallId: string | null;
   playlistPickerTrack: UnifiedTrack | null;
   trackActionSheet: { track: UnifiedTrack; opts?: TrackManageOptions } | null;
 
@@ -105,6 +107,8 @@ interface AppState {
   setYtmAuthState: (connected: boolean, label?: string | null) => void;
   setYtmSession: (session: YTMDirectSession | null) => void;
   setYtmOnboardingDismissed: (dismissed: boolean) => void;
+  setAnalyticsEnabled: (enabled: boolean) => void;
+  setAnalyticsInstallId: (id: string) => void;
   setPlaylistPickerTrack: (track: UnifiedTrack | null) => void;
   setTrackActionSheet: (
     payload: { track: UnifiedTrack; opts?: TrackManageOptions } | null
@@ -168,6 +172,8 @@ export const useAppStore = create<AppState>()(
       ytmAccountLabel: null,
       ytmSession: null,
       ytmOnboardingDismissed: false,
+      analyticsEnabled: true,
+      analyticsInstallId: null,
       playlistPickerTrack: null,
       trackActionSheet: null,
 
@@ -394,6 +400,8 @@ export const useAppStore = create<AppState>()(
       setJamRoom: (jamRoom) => set({ jamRoom }),
       setLoadingTrackKey: (loadingTrackKey) => set({ loadingTrackKey }),
       showToast: (toastMessage) => set({ toastMessage }),
+      setAnalyticsEnabled: (analyticsEnabled) => set({ analyticsEnabled }),
+      setAnalyticsInstallId: (analyticsInstallId) => set({ analyticsInstallId }),
     }),
     {
       name: "kuro-music-store-v1",
@@ -424,6 +432,8 @@ export const useAppStore = create<AppState>()(
         ytmAccountLabel: state.ytmAccountLabel,
         ytmSession: state.ytmSession,
         ytmOnboardingDismissed: state.ytmOnboardingDismissed,
+        analyticsEnabled: state.analyticsEnabled,
+        analyticsInstallId: state.analyticsInstallId,
         localPlaylists: state.localPlaylists,
         localFavorites: state.localFavorites,
         localHistory: state.localHistory,

@@ -2,6 +2,7 @@ import * as FileSystem from "expo-file-system";
 import { downloadChunkedNative } from "../../modules/kuro-audio-fx";
 import { resolvePlaybackStream } from "../api/client";
 import { isStandaloneYtm } from "../config/variant";
+import { telemetry } from "./telemetry";
 import { getActiveProfile, useAppStore } from "../store/useAppStore";
 import type { DownloadedTrackRecord, UnifiedTrack } from "../types/music";
 
@@ -135,6 +136,8 @@ export const offlineManager = {
     const destUri = `${OFFLINE_ROOT}${stem}.${ext}`;
 
     useAppStore.getState().setDownloadProgress(track.key, 0.02);
+    const dlStartedAt = Date.now();
+    let dlEngine = "resumable";
 
     try {
       let downloadedUri: string | null = null;
@@ -150,6 +153,7 @@ export const offlineManager = {
         );
         if (fastOk) {
           downloadedUri = destUri;
+          dlEngine = "native_chunked";
         }
       }
 
@@ -215,7 +219,29 @@ export const offlineManager = {
       } else {
         useAppStore.getState().removeAutoCachedKey(track.key);
       }
+      const elapsedSec = Math.max(0.1, (Date.now() - dlStartedAt) / 1000);
+      const mbps = bytes > 0 ? Math.round((bytes / (1024 * 1024) / elapsedSec) * 100) / 100 : 0;
+      telemetry.track({
+        type: "download",
+        success: true,
+        engine: dlEngine,
+        bytes,
+        mbps,
+        track_key: track.key,
+        title: track.title,
+        artist: track.artist,
+      });
       return record;
+    } catch (err) {
+      telemetry.track({
+        type: "download",
+        success: false,
+        engine: dlEngine,
+        track_key: track.key,
+        title: track.title,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      throw err;
     } finally {
       useAppStore.getState().setDownloadProgress(track.key, null);
     }

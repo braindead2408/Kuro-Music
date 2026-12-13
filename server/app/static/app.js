@@ -35,6 +35,8 @@
     createdJamRooms: [],
     jobsTimer: null,
     logsTimer: null,
+    analyticsWindow: "7d",
+    analyticsTimer: null,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -105,6 +107,10 @@
     if (state.logsTimer) {
       clearInterval(state.logsTimer);
       state.logsTimer = null;
+    }
+    if (state.analyticsTimer) {
+      clearInterval(state.analyticsTimer);
+      state.analyticsTimer = null;
     }
     closePlayer();
   }
@@ -246,6 +252,7 @@
   // ---------------------------------------------------------------------------
   const TAB_META = {
     overview: ["Overview", "Server diagnostics, library status & active services"],
+    analytics: ["Advanced Analytics", "Cloudflare Worker + KV Heartbeat radar, latency percentiles, cohorts & backend telemetry"],
     library: ["Library", "Browse local hi-res tracks, albums, artists & stream audio"],
     ytm: ["YouTube Music", "Search, stream, save tracks & manage YTM account auth"],
     playlists: ["Playlists & Activity", "Unified playlists, favorites & listening history"],
@@ -255,11 +262,15 @@
   };
 
   function switchTab(tab) {
-    if ((tab === "admin" || tab === "logs") && state.user?.role !== "admin") tab = "overview";
+    if ((tab === "admin" || tab === "logs" || tab === "analytics") && state.user?.role !== "admin") tab = "overview";
     state.activeTab = tab;
     if (tab !== "logs" && state.logsTimer) {
       clearInterval(state.logsTimer);
       state.logsTimer = null;
+    }
+    if (tab !== "analytics" && state.analyticsTimer) {
+      clearInterval(state.analyticsTimer);
+      state.analyticsTimer = null;
     }
     document.querySelectorAll(".nav-item").forEach((b) => {
       b.classList.toggle("active", b.dataset.tab === tab);
@@ -276,6 +287,7 @@
   async function refreshActiveTab() {
     try {
       if (state.activeTab === "overview") await loadOverview();
+      else if (state.activeTab === "analytics") await loadAnalyticsTab();
       else if (state.activeTab === "library") await loadLibrary();
       else if (state.activeTab === "ytm") await loadYTM();
       else if (state.activeTab === "playlists") await loadPlaylistsAndActivity();
@@ -355,6 +367,7 @@
       ];
       if (t.discovery_url) rows.unshift(["Discovery Worker", t.discovery_url]);
       if (t.active_url) rows.unshift(["Active Quick Tunnel", t.active_url]);
+      renderServerUrlTiles($("overview-urls-grid"), t);
       $("config-list").innerHTML = rows
         .map(([k, v]) => `<div class="kv-row"><span class="kv-key">${escapeHtml(k)}</span><span class="kv-val">${escapeHtml(v)}</span></div>`)
         .join("");
@@ -1024,6 +1037,465 @@
     syncLogsPolling();
   }
 
+  // ---------------------------------------------------------------------------
+  // Server URL Hub & Advanced Analytics Tab
+  // ---------------------------------------------------------------------------
+  async function copyText(val, label = "Copied") {
+    try {
+      await navigator.clipboard.writeText(val);
+      toast(`${label}: ${val}`, "success");
+    } catch {
+      toast("Clipboard copy unavailable", "error");
+    }
+  }
+
+  function renderServerUrlTiles(container, urls) {
+    if (!container) return;
+    const u = urls || {};
+    const tiles = [
+      {
+        title: "Permanent Discovery Worker",
+        badge: u.discovery_url ? "Edge Router" : "Not Set",
+        badgeCls: u.discovery_url ? "badge-accent" : "",
+        value: u.discovery_url || "Set CF_DISCOVERY_URL in .env",
+        copy: u.discovery_url || "",
+      },
+      {
+        title: "Live Quick Tunnel URL",
+        badge: u.active_url ? "Active" : "Offline",
+        badgeCls: u.active_url ? "badge-success" : "badge-danger",
+        value: u.active_url || "Waiting for cloudflared tunnel...",
+        copy: u.active_url || "",
+      },
+      {
+        title: "Local / LAN Endpoints",
+        badge: `${(u.local_urls || []).length} hosts`,
+        badgeCls: "",
+        value: (u.local_urls || []).join("  ·  ") || window.location.origin,
+        copy: (u.local_urls && u.local_urls[u.local_urls.length - 1]) || window.location.origin,
+      },
+    ];
+    if (u.public_url) {
+      tiles.splice(1, 0, {
+        title: "Public Custom Domain",
+        badge: "Static",
+        badgeCls: "badge-success",
+        value: u.public_url,
+        copy: u.public_url,
+      });
+    }
+
+    container.innerHTML = tiles
+      .map(
+        (t) => `
+      <div class="url-tile">
+        <div class="url-tile-head">
+          <span>${escapeHtml(t.title)}</span>
+          <span class="badge ${t.badgeCls}">${escapeHtml(t.badge)}</span>
+        </div>
+        <div class="url-tile-value">${escapeHtml(t.value)}</div>
+        <div class="url-tile-actions">
+          ${t.copy ? `<button type="button" class="btn btn-secondary btn-xs" data-copy-url="${escapeHtml(t.copy)}">Copy</button>` : ""}
+          ${t.copy && t.copy.startsWith("http") ? `<a class="btn btn-ghost btn-xs" href="${escapeHtml(t.copy)}" target="_blank" rel="noopener">Open</a>` : ""}
+        </div>
+      </div>`
+      )
+      .join("");
+
+    container.querySelectorAll("[data-copy-url]").forEach((btn) => {
+      btn.addEventListener("click", () => copyText(btn.dataset.copyUrl, "URL copied"));
+    });
+  }
+
+  async function triggerServerUrlWebhook() {
+    try {
+      const res = await api("/api/admin/server-url/notify", { method: "POST" });
+      const active = res.urls?.active_url || res.urls?.discovery_url || window.location.origin;
+      if (res.sent) {
+        toast(`Server URL webhook pushed (${active})`, "success");
+      } else {
+        await copyText(active, "Webhook unset — Server URL copied");
+        if (res.reason || res.error) toast(res.reason || res.error, "info");
+      }
+    } catch (err) {
+      toast(err.message || "Failed to send server URL", "error");
+    }
+  }
+
+  function renderBars(container, items, totalHint = 0, barClass = "") {
+    if (!container) return;
+    if (!items || !items.length) {
+      container.innerHTML = `<div class="empty-state">No telemetry recorded in this window yet.</div>`;
+      return;
+    }
+    const maxVal = totalHint || Math.max(1, ...items.map((i) => Number(i.count ?? i.value ?? 0)));
+    container.innerHTML = items
+      .map((item) => {
+        const label = item.key ?? item.label ?? "Unknown";
+        const val = Number(item.count ?? item.value ?? 0);
+        const pct = Math.max(2, Math.min(100, Math.round((val / maxVal) * 100)));
+        const rightText = item.text ?? String(val);
+        return `
+          <div class="bar-row">
+            <div class="bar-label" title="${escapeHtml(label)}">${escapeHtml(label)}</div>
+            <div class="bar-track"><div class="bar-fill ${barClass}" style="width:${pct}%"></div></div>
+            <div class="bar-val">${escapeHtml(rightText)}</div>
+          </div>`;
+      })
+      .join("");
+  }
+
+  function renderChips(title, items) {
+    if (!items || !items.length) {
+      return `<div><div class="sub-heading">${escapeHtml(title)}</div><div class="muted small">None active</div></div>`;
+    }
+    return `
+      <div>
+        <div class="sub-heading">${escapeHtml(title)}</div>
+        <div class="chip-grid">
+          ${items.map((i) => `<span class="metric-chip">${escapeHtml(i.key)} <strong>${escapeHtml(i.count)}</strong></span>`).join("")}
+        </div>
+      </div>`;
+  }
+
+  function renderTimeseriesSvg(series) {
+    if (!series || !series.length) {
+      return `<div class="empty-state">No time-series buckets yet.</div>`;
+    }
+    const w = 640;
+    const h = 195;
+    const padL = 28;
+    const padR = 14;
+    const padT = 16;
+    const padB = 28;
+    const plotW = w - padL - padR;
+    const plotH = h - padT - padB;
+
+    const maxPlays = Math.max(1, ...series.map((s) => s.plays || 0));
+    const maxUsers = Math.max(1, ...series.map((s) => s.active_devices || 0));
+    const barSlot = plotW / series.length;
+    const barW = Math.max(4, Math.min(26, barSlot * 0.58));
+
+    const bars = series
+      .map((s, idx) => {
+        const bh = ((s.plays || 0) / maxPlays) * plotH;
+        const x = padL + idx * barSlot + (barSlot - barW) / 2;
+        const y = padT + plotH - bh;
+        const showLabel = series.length <= 10 || idx % Math.ceil(series.length / 8) === 0 || idx === series.length - 1;
+        return `
+          <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(2, bh).toFixed(1)}" rx="3" fill="url(#kuroBarGrad)">
+            <title>${escapeHtml(s.label)} · ${s.plays} plays · ${s.active_devices} users · ${s.listening_min}m · ${s.errors} err</title>
+          </rect>
+          ${showLabel ? `<text x="${(x + barW / 2).toFixed(1)}" y="${h - 8}" text-anchor="middle" fill="#71717a" font-size="10">${escapeHtml(s.label)}</text>` : ""}`;
+      })
+      .join("");
+
+    const pts = series
+      .map((s, idx) => {
+        const cx = padL + idx * barSlot + barSlot / 2;
+        const cy = padT + plotH - ((s.active_devices || 0) / maxUsers) * (plotH * 0.9);
+        return `${cx.toFixed(1)},${cy.toFixed(1)}`;
+      })
+      .join(" ");
+
+    const dots = series
+      .map((s, idx) => {
+        const cx = padL + idx * barSlot + barSlot / 2;
+        const cy = padT + plotH - ((s.active_devices || 0) / maxUsers) * (plotH * 0.9);
+        return `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="2.8" fill="#38bdf8"><title>${escapeHtml(s.label)}: ${s.active_devices} active users</title></circle>`;
+      })
+      .join("");
+
+    const totalPlays = series.reduce((a, b) => a + (b.plays || 0), 0);
+    const totalMin = series.reduce((a, b) => a + (b.listening_min || 0), 0);
+    const totalErr = series.reduce((a, b) => a + (b.errors || 0), 0);
+
+    return `
+      <svg class="chart-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
+        <defs>
+          <linearGradient id="kuroBarGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#8b5cf6" stop-opacity="0.9" />
+            <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0.22" />
+          </linearGradient>
+        </defs>
+        <line x1="${padL}" y1="${padT + plotH}" x2="${w - padR}" y2="${padT + plotH}" stroke="rgba(255,255,255,0.08)" />
+        <line x1="${padL}" y1="${padT + plotH / 2}" x2="${w - padR}" y2="${padT + plotH / 2}" stroke="rgba(255,255,255,0.04)" stroke-dasharray="3 3" />
+        ${bars}
+        <polyline fill="none" stroke="#38bdf8" stroke-width="2" points="${pts}" />
+        ${dots}
+      </svg>
+      <div class="chip-grid mt-sm">
+        <span class="metric-chip">Bars: Plays <strong>${totalPlays}</strong></span>
+        <span class="metric-chip">Line: Active Users <strong>${Math.max(...series.map((s) => s.active_devices || 0))} peak</strong></span>
+        <span class="metric-chip">Listening <strong>${totalMin.toFixed(1)} min</strong></span>
+        <span class="metric-chip">Errors <strong>${totalErr}</strong></span>
+      </div>`;
+  }
+
+  function cohortCellStyle(pct) {
+    const alpha = Math.max(0.06, Math.min(0.65, (pct / 100) * 0.65));
+    return `background: rgba(139, 92, 246, ${alpha.toFixed(2)}); color: ${pct >= 35 ? "#fff" : "#d4d4d8"};`;
+  }
+
+  async function loadAnalytics(syncEdge = false) {
+    const data = await api(
+      `/api/admin/analytics?window=${encodeURIComponent(state.analyticsWindow)}&sync=${syncEdge ? "true" : "false"}`
+    );
+
+    const ws = data.worker_status || {};
+    const badge = $("analytics-worker-badge");
+    const banner = $("analytics-worker-banner");
+    if (!ws.configured) {
+      badge.className = "badge";
+      badge.textContent = "Worker Not Configured";
+      banner.classList.remove("hidden");
+      banner.innerHTML = `<strong>Cloudflare Worker Telemetry Offline</strong><span>Set <code>CF_DISCOVERY_URL</code> and <code>CF_DISCOVERY_SECRET</code> in <code>.env</code> and deploy <code>cloudflare/worker.js</code> to receive edge KV heartbeats.</span>`;
+    } else if (ws.telemetry_ready === false) {
+      badge.className = "badge badge-danger";
+      badge.textContent = "Worker Update Required";
+      banner.classList.remove("hidden");
+      banner.innerHTML = `<strong>Worker Needs Update</strong><span>${escapeHtml(ws.last_error || "Deploy the updated cloudflare/worker.js (with /_telemetry/snapshot & KURO_KV) to unlock live mobile analytics.")}</span>`;
+    } else {
+      badge.className = "badge badge-success";
+      badge.textContent = `Edge KV Live · ${ws.online_kv_count || 0} active`;
+      banner.classList.add("hidden");
+    }
+
+    $("analytics-sync-ts").textContent = ws.last_synced_at
+      ? `Synced ${formatDate(ws.last_synced_at)}`
+      : "Local telemetry active";
+
+    renderServerUrlTiles($("analytics-urls-grid"), data.server_urls);
+
+    const hist = data.server_urls?.history || [];
+    $("analytics-tunnel-history").innerHTML = hist.length
+      ? `<div class="sub-heading">Recent Quick Tunnel URL Rotations</div>
+         <div class="chip-grid">${hist
+           .slice(0, 6)
+           .map(
+             (h) =>
+               `<span class="metric-chip">${escapeHtml(h.tunnel_url.replace("https://", ""))} <strong>${escapeHtml(formatDate(h.recorded_at))}</strong></span>`
+           )
+           .join("")}</div>`
+      : "";
+
+    const p = data.presence || {};
+    const g = data.growth || {};
+    const f = data.features || {};
+    const lat = data.latency || {};
+    const fun = data.funnel || {};
+    const dl = data.downloads || {};
+
+    $("analytics-kpis").innerHTML = [
+      {
+        label: "Live Online Now",
+        value: `<span class="pulse-dot"></span>${p.online_now || 0}`,
+        sub: `${p.playing_now || 0} playing · ${p.idle_now || 0} idle`,
+      },
+      {
+        label: "DAU / WAU / MAU",
+        value: `${g.dau || 0} / ${g.wau || 0} / ${g.mau || 0}`,
+        sub: `Stickiness ${g.stickiness_pct || 0}% · ${g.new_today || 0} new today`,
+      },
+      {
+        label: "Listening Hours",
+        value: `${f.total_listening_hours || 0}h`,
+        sub: `${fun.play_starts || 0} starts · ${fun.engagement_pct || 0}% engaged >=30s`,
+      },
+      {
+        label: "Resolve Latency",
+        value: `${lat.p50_ms || 0} ms`,
+        sub: `p95 ${lat.p95_ms || 0}ms · p99 ${lat.p99_ms || 0}ms · ${fun.resolve_success_pct || 0}% ok`,
+      },
+      {
+        label: "YTM Auth & Premium",
+        value: `${g.ytm_signed_in_pct || 0}%`,
+        sub: `${g.ytm_premium_pct || 0}% Premium (256kbps) · ${g.total_devices || 0} devices`,
+      },
+      {
+        label: "Offline & Cache Hits",
+        value: `${dl.total_mb || 0} MB`,
+        sub: `Avg ${dl.avg_mbps || 0} MB/s (p95 ${dl.p95_mbps || 0}) · ${dl.cache_hit_pct || 0}% cache hit`,
+      },
+    ]
+      .map(
+        (k) => `
+      <div class="glass-card stat-card">
+        <div class="stat-label">${escapeHtml(k.label)}</div>
+        <div class="stat-value">${k.value}</div>
+        <div class="stat-sub">${escapeHtml(k.sub)}</div>
+      </div>`
+      )
+      .join("");
+
+    $("analytics-timeseries").innerHTML = renderTimeseriesSvg(data.timeseries || []);
+
+    $("analytics-live-pill").textContent = `${p.online_now || 0} Online`;
+    $("analytics-live-devices").innerHTML = (p.devices || []).length
+      ? p.devices
+          .map(
+            (d) => `
+        <div class="item-row">
+          <div class="item-left">
+            <div>
+              <div class="item-title">
+                <span class="badge ${d.is_playing ? "badge-success" : ""}">${d.is_playing ? "PLAYING" : "IDLE"}</span>
+                <code>#${escapeHtml(d.id)}</code>
+                <span>${escapeHtml(d.country)} · ${escapeHtml(d.colo)}</span>
+              </div>
+              <div class="item-sub">
+                ${escapeHtml(d.variant)} · ${escapeHtml(d.platform)} v${escapeHtml(d.app_version)} · ${escapeHtml(d.screen)} · ${escapeHtml(d.net_type)}
+                ${d.bitrate_kbps ? ` · ${d.bitrate_kbps}k ${escapeHtml(d.codec)}` : ""}
+                ${d.client_used ? ` · ${escapeHtml(d.client_used)}` : ""}
+                ${d.ytm_premium ? " · Premium" : d.ytm_signed_in ? " · YTM Auth" : ""}
+              </div>
+            </div>
+          </div>
+          <span class="muted small">${d.age_sec}s ago</span>
+        </div>`
+          )
+          .join("")
+      : `<div class="empty-state">No devices sending KV heartbeats in the last 4 minutes.</div>`;
+
+    $("analytics-geo").innerHTML = [
+      renderChips("Active Countries (Live)", p.countries?.length ? p.countries : g.geo_countries),
+      renderChips("Cloudflare Edge PoPs (Colos)", p.colos),
+      renderChips("Active Screens & Networks", [...(p.screens || []), ...(p.networks || [])]),
+      renderChips("Variants & Platforms", [...(p.variants || []), ...(p.platforms || [])]),
+    ].join("");
+
+    const funnelSteps = [
+      { key: "Searches", count: fun.searches || 0 },
+      { key: "Play Attempts", count: fun.play_attempts || 0 },
+      { key: "Stream Resolves OK", count: fun.stream_resolves || 0 },
+      { key: "Playback Started", count: fun.play_starts || 0 },
+      { key: "Engaged (>=30s)", count: fun.engaged_plays || 0 },
+      { key: "Completed / Saved", count: fun.completes_or_downloads || 0 },
+    ];
+    $("analytics-funnel-meta").textContent = `${fun.resolve_success_pct || 0}% resolve · ${fun.engagement_pct || 0}% engage`;
+    renderBars($("analytics-funnel"), funnelSteps, Math.max(1, ...funnelSteps.map((x) => x.count)), "ok");
+
+    $("analytics-lat-pills").textContent = `${lat.samples_count || 0} resolves · avg ${lat.avg_ms || 0}ms`;
+    const b = lat.buckets || {};
+    renderBars($("analytics-latency-buckets"), [
+      { key: "< 250 ms (Instant)", count: b.lt_250 || 0 },
+      { key: "250 - 600 ms (Fast)", count: b["250_600"] || 0 },
+      { key: "600 - 1200 ms (Normal)", count: b["600_1200"] || 0 },
+      { key: "1.2 - 2.5 s (Slow)", count: b["1200_2500"] || 0 },
+      { key: ">= 2.5 s (Degraded)", count: b.gte_2500 || 0 },
+    ]);
+
+    $("analytics-clients").innerHTML = (data.clients || []).length
+      ? data.clients
+          .map(
+            (c) => `
+        <div class="item-row">
+          <div class="item-left">
+            <div>
+              <div class="item-title">${escapeHtml(c.client)} <span class="badge ${c.success_pct >= 90 ? "badge-success" : c.success_pct >= 70 ? "" : "badge-danger"}">${c.success_pct}% OK</span></div>
+              <div class="item-sub">${c.attempts} attempts · ${c.cache_hits} cache hits · avg ${c.avg_ms}ms · p95 ${c.p95_ms}ms</div>
+            </div>
+          </div>
+          <span class="muted small">${c.fail} fail</span>
+        </div>`
+          )
+          .join("")
+      : `<div class="empty-state">No stream engine samples yet.</div>`;
+
+    $("analytics-dl-badge").textContent = `${dl.total_ok || 0} OK · ${dl.total_fail || 0} fail`;
+    const aq = data.audio_quality || {};
+    $("analytics-quality-dl").innerHTML = `
+      <div><div class="sub-heading">Audio Bitrate Tiers</div><div id="aq-bitrates" class="stack-sm"></div></div>
+      <div><div class="sub-heading">Codecs &amp; Download Engines</div><div class="chip-grid">${[...(aq.codecs || []), ...(dl.engines || [])].map((x) => `<span class="metric-chip">${escapeHtml(x.key)} <strong>${x.count}</strong></span>`).join("") || '<span class="muted small">No samples yet</span>'}</div></div>`;
+    renderBars($("aq-bitrates"), aq.bitrates || []);
+
+    const cohorts = data.cohorts || [];
+    const cohortHtml = cohorts.length
+      ? `<table class="cohort-table">
+          <thead><tr><th>Cohort Day</th><th>Users</th><th>D0</th><th>D1</th><th>D2</th><th>D3</th><th>D7</th></tr></thead>
+          <tbody>
+            ${cohorts
+              .map(
+                (c) => `
+              <tr>
+                <td>${escapeHtml(c.day)}</td>
+                <td>${c.size}</td>
+                <td><span class="cohort-cell" style="${cohortCellStyle(c.d0)}">${c.d0}%</span></td>
+                <td><span class="cohort-cell" style="${cohortCellStyle(c.d1)}">${c.d1}%</span></td>
+                <td><span class="cohort-cell" style="${cohortCellStyle(c.d2)}">${c.d2}%</span></td>
+                <td><span class="cohort-cell" style="${cohortCellStyle(c.d3)}">${c.d3}%</span></td>
+                <td><span class="cohort-cell" style="${cohortCellStyle(c.d7)}">${c.d7}%</span></td>
+              </tr>`
+              )
+              .join("")}
+          </tbody>
+        </table>`
+      : `<div class="empty-state">Cohort retention builds automatically across UTC days.</div>`;
+
+    $("analytics-cohorts-features").innerHTML = `
+      ${cohortHtml}
+      <div class="chip-grid">
+        <span class="metric-chip">SponsorBlock Skips <strong>${f.sponsor_skips || 0} (${f.sponsor_min_saved || 0}m)</strong></span>
+        <span class="metric-chip">Auto-Radio <strong>${f.auto_radio_triggers || 0}</strong></span>
+        <span class="metric-chip">Lyrics Opens <strong>${f.lyrics_opens || 0}</strong></span>
+        <span class="metric-chip">Share Cards <strong>${f.share_cards || 0}</strong></span>
+        <span class="metric-chip">Spotify Imports <strong>${f.spotify_imports || 0}</strong></span>
+        <span class="metric-chip">EQ Adoption <strong>${f.eq_adoption_pct || 0}%</strong></span>
+      </div>
+      ${renderChips("UI Themes", f.themes)}`;
+
+    const tc = data.top_content || {};
+    const topTracks = (tc.edge_top_tracks?.length ? tc.edge_top_tracks : tc.local_top_tracks) || [];
+    $("analytics-top-content").innerHTML = `
+      <div>
+        <div class="sub-heading">${tc.edge_top_tracks?.length ? "Top Played Tracks (Edge)" : "Top Played Tracks (Local Server)"}</div>
+        <div class="list-stack">${topTracks.length ? topTracks.slice(0, 6).map((t) => `<div class="kv-row"><span class="kv-key">${escapeHtml(t.title)} — ${escapeHtml(t.artist)}</span><span class="kv-val">${t.plays} plays</span></div>`).join("") : '<div class="muted small">No plays recorded yet.</div>'}</div>
+      </div>
+      ${renderChips("Top Artists", (tc.edge_top_artists || []).map((a) => ({ key: a.artist, count: a.plays })))}
+      ${renderChips("Top Search Queries", (tc.top_queries || []).map((q) => ({ key: q.query, count: q.count })))}`;
+
+    const srv = data.server_telemetry || {};
+    const diag = data.diagnostics || {};
+    $("analytics-srv-badge").textContent = `${srv.requests_per_min || 0} req/m · p95 ${srv.p95_ms || 0}ms`;
+    const errRows = (diag.recent_errors || [])
+      .slice(0, 6)
+      .map(
+        (e) =>
+          `<div class="kv-row"><span class="kv-key">[${escapeHtml(e.event_type)}] ${escapeHtml(e.client || e.platform)} · ${escapeHtml(e.error || e.title || "Error")}</span><span class="kv-val">${escapeHtml(formatDate(e.ts))}</span></div>`
+      )
+      .join("");
+    $("analytics-diagnostics").innerHTML = `
+      <div class="chip-grid">
+        <span class="metric-chip">HTTP Reqs <strong>${srv.total_requests || 0}</strong></span>
+        <span class="metric-chip">API p50/p95/p99 <strong>${srv.p50_ms || 0}/${srv.p95_ms || 0}/${srv.p99_ms || 0}ms</strong></span>
+        <span class="metric-chip">5xx Rate <strong>${srv.error_rate_pct || 0}%</strong></span>
+        <span class="metric-chip">Served <strong>${formatBytes(srv.bytes_served || 0)}</strong></span>
+        <span class="metric-chip">YTM Cache <strong>${srv.ytm_cache?.entries || 0}/${srv.ytm_cache?.max_size || 0}</strong></span>
+        <span class="metric-chip">Resolve Fail <strong>${diag.resolve_fail_rate_pct || 0}%</strong></span>
+      </div>
+      <div>
+        <div class="sub-heading">Recent Client / Resolve Errors</div>
+        <div class="list-stack">${errRows || '<div class="muted small">Zero errors recorded in this window.</div>'}</div>
+      </div>`;
+  }
+
+  function syncAnalyticsPolling() {
+    if (state.analyticsTimer) {
+      clearInterval(state.analyticsTimer);
+      state.analyticsTimer = null;
+    }
+    if (state.activeTab === "analytics" && $("analytics-autorefresh").checked) {
+      state.analyticsTimer = setInterval(() => {
+        if (state.activeTab === "analytics") loadAnalytics(false).catch(() => {});
+      }, 15000);
+    }
+  }
+
+  async function loadAnalyticsTab() {
+    await loadAnalytics(false);
+    syncAnalyticsPolling();
+  }
+
   function openModal(title, text) {
     $("modal-title").textContent = title;
     $("modal-body").textContent = text;
@@ -1270,6 +1742,25 @@
     toast("Log buffer cleared", "info");
     loadLogs().catch(() => {});
   });
+
+  // Analytics & Server URL hub controls
+  document.querySelectorAll("[data-analytics-window]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.analyticsWindow = btn.dataset.analyticsWindow;
+      document.querySelectorAll("[data-analytics-window]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.analyticsWindow === state.analyticsWindow);
+      });
+      loadAnalytics(false).catch((err) => toast(err.message, "error"));
+    });
+  });
+  $("analytics-sync-btn").addEventListener("click", () => {
+    loadAnalytics(true)
+      .then(() => toast("Synced edge telemetry from Cloudflare Worker", "success"))
+      .catch((err) => toast(err.message, "error"));
+  });
+  $("analytics-autorefresh").addEventListener("change", syncAnalyticsPolling);
+  $("analytics-send-url-btn").addEventListener("click", triggerServerUrlWebhook);
+  $("overview-send-url-btn").addEventListener("click", triggerServerUrlWebhook);
 
   $("modal-close").addEventListener("click", () => $("modal-overlay").classList.add("hidden"));
   $("modal-overlay").addEventListener("click", (e) => {

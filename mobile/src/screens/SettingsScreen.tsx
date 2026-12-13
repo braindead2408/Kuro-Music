@@ -112,6 +112,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const dynamicAlbumGlow = useAppStore((s) => s.dynamicAlbumGlow);
   const ytmConnected = useAppStore((s) => s.ytmConnected);
   const ytmAccountLabel = useAppStore((s) => s.ytmAccountLabel);
+  const analyticsEnabled = useAppStore((s) => s.analyticsEnabled);
   const downloads = useAppStore((s) => s.downloads);
 
   const setWifiQuality = useAppStore((s) => s.setWifiQuality);
@@ -132,6 +133,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const setThemeId = useAppStore((s) => s.setThemeId);
   const setDynamicAlbumGlow = useAppStore((s) => s.setDynamicAlbumGlow);
   const setYtmAuthState = useAppStore((s) => s.setYtmAuthState);
+  const setAnalyticsEnabled = useAppStore((s) => s.setAnalyticsEnabled);
 
   const [ytmWebViewOpen, setYtmWebViewOpen] = useState(false);
 
@@ -840,6 +842,28 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             <Text style={styles.secondaryBtnText}>Check for OTA Update</Text>
           )}
         </Pressable>
+      </View>
+
+      {/* Privacy & Telemetry */}
+      <View style={styles.card}>
+        <View style={styles.cardHeader}>
+          <Activity size={18} color={activeTheme.colors.accent.secondary} />
+          <Text style={styles.cardTitle}>Privacy &amp; Telemetry</Text>
+        </View>
+        <View style={styles.switchRow}>
+          <View style={{ flex: 1, paddingRight: 12 }}>
+            <Text style={styles.rowPrimary}>Anonymous Usage Heartbeat</Text>
+            <Text style={styles.rowSecondary}>
+              Sends anonymous playback quality, stream latency &amp; active session telemetry (zero personal info).
+            </Text>
+          </View>
+          <Switch
+            value={analyticsEnabled}
+            onValueChange={setAnalyticsEnabled}
+            trackColor={{ false: theme.colors.bg.subtle, true: activeTheme.colors.accent.default }}
+            thumbColor={theme.colors.text.primary}
+          />
+        </View>
       </View>
 
       {/* Disclaimer & Legal Notice */}

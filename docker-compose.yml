@@ -25,6 +25,9 @@ services:
       TUNNEL_METRICS_URL: ${TUNNEL_METRICS_URL:-http://kuro-tunnel:20241/quicktunnel}
       CF_DISCOVERY_URL: ${CF_DISCOVERY_URL:-}
       CF_DISCOVERY_SECRET: ${CF_DISCOVERY_SECRET:-}
+      PUBLIC_SERVER_URL: ${PUBLIC_SERVER_URL:-}
+      SERVER_URL_WEBHOOK: ${SERVER_URL_WEBHOOK:-}
+      TELEMETRY_SYNC_INTERVAL_SECONDS: ${TELEMETRY_SYNC_INTERVAL_SECONDS:-60}
     volumes:
       - ${HOST_MUSIC_DIR:-./data/music}:/music
       - ${HOST_CONFIG_DIR:-./data/config}:/config

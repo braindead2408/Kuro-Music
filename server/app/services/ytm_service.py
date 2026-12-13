@@ -222,6 +222,13 @@ class YTMusicService:
             self._ytmusic = YTMusic()
         return self._ytmusic
 
+    def cache_stats(self) -> dict[str, int]:
+        return {
+            "entries": len(self.cache._store),
+            "max_size": self.cache.max_size,
+            "ttl_seconds": self.cache.default_ttl,
+        }
+
     async def start(self) -> None:
         if self._worker_task is None:
             self._worker_task = asyncio.create_task(self._download_worker(), name="kuro-ytm-saver")

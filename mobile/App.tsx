@@ -25,6 +25,7 @@ import { refreshDiscoveryUrl } from "./src/api/client";
 import { isStandaloneYtm } from "./src/config/variant";
 import { audioPlayer } from "./src/services/audioPlayer";
 import { checkAndFetchOtaUpdate } from "./src/services/otaUpdates";
+import { telemetry } from "./src/services/telemetry";
 import { useAppStore } from "./src/store/useAppStore";
 import { theme, useTheme } from "./src/theme/tokens";
 import type { UnifiedTrack } from "./src/types/music";
@@ -47,6 +48,10 @@ const MainShell: React.FC<{ onOpenConnect: () => void }> = ({ onOpenConnect }) =
   const activeTheme = useTheme();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [jamOpen, setJamOpen] = useState(false);
+
+  useEffect(() => {
+    telemetry.setScreen(settingsOpen ? "Settings" : jamOpen ? "Jam" : "Home");
+  }, [settingsOpen, jamOpen]);
 
   useEffect(() => {
     if (!settingsOpen) return;
@@ -164,6 +169,8 @@ export default function App() {
 
   useEffect(() => {
     checkAndFetchOtaUpdate(true).catch(() => {});
+    telemetry.start();
+    return () => telemetry.stop();
   }, []);
 
   const needsStandaloneWelcome =
@@ -191,7 +198,13 @@ export default function App() {
     <GestureHandlerRootView style={{ flex: 1, backgroundColor: activeTheme.colors.bg.base }}>
       <SafeAreaProvider>
         <StatusBar style="light" />
-        <NavigationContainer theme={navTheme}>
+        <NavigationContainer
+          theme={navTheme}
+          onStateChange={(navState) => {
+            const route = navState?.routes?.[navState.index ?? 0];
+            if (route?.name) telemetry.setScreen(route.name);
+          }}
+        >
           {needsStandaloneWelcome ? (
             <YTMWelcomeScreen />
           ) : needsOnboarding || showConnectModal ? (

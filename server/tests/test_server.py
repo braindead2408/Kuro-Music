@@ -601,5 +601,225 @@ def test_hd_cover_upgrade_and_per_account_track_removal(client: TestClient):
     assert client.get("/api/library/tracks", headers=admin_headers).json() == []
 
 
+def test_advanced_analytics_warehouse_and_server_url_endpoints(client: TestClient):
+    from datetime import datetime, timezone
+
+    # Setup admin & standard user
+    admin_reg = client.post(
+        "/auth/register",
+        json={"username": "analyticsadmin", "password": "adminpassword123"},
+    )
+    assert admin_reg.status_code == 201
+    admin_headers = {"Authorization": f"Bearer {admin_reg.json()['access_token']}"}
+
+    inv = client.post("/auth/invites", json={"expires_hours": 12}, headers=admin_headers)
+    user_reg = client.post(
+        "/auth/register",
+        json={
+            "username": "regularuser",
+            "password": "userpassword123",
+            "invite_code": inv.json()["code"],
+        },
+    )
+    assert user_reg.status_code == 201
+    user_headers = {"Authorization": f"Bearer {user_reg.json()['access_token']}"}
+
+    # Standard user cannot access analytics or server URL endpoints
+    assert client.get("/api/admin/analytics", headers=user_headers).status_code == 403
+    assert client.post("/api/admin/server-url/notify", headers=user_headers).status_code == 403
+
+    # Ingest a realistic Cloudflare Worker KV snapshot directly and verify idempotency
+    now = datetime.now(timezone.utc)
+    today = now.strftime("%Y-%m-%d")
+    hour = now.strftime("%Y-%m-%dT%H")
+    now_iso = now.isoformat()
+
+    snapshot_payload = {
+        "telemetry_ready": True,
+        "worker_url": "https://kuro-music.example.workers.dev",
+        "tunnel": {
+            "url": "https://abc-sample.trycloudflare.com",
+            "history": [
+                {"url": "https://abc-sample.trycloudflare.com", "updated_at": now_iso}
+            ],
+        },
+        "active_now": [
+            {
+                "id": "dev-alpha-0001",
+                "v": "standalone",
+                "p": "android",
+                "av": "1.0.0",
+                "c": "IN",
+                "co": "BOM",
+                "nt": "wifi",
+                "pl": 1,
+                "sc": "Home",
+                "ys": 1,
+                "yp": 1,
+                "q": "high",
+                "br": 256,
+                "cd": "OPUS",
+                "cl": "ANDROID_MUSIC",
+                "eq": 1,
+                "ep": "bass",
+                "th": "crimson",
+                "ts": now_iso,
+            },
+            {
+                "id": "dev-beta-0002",
+                "v": "selfhosted",
+                "p": "ios",
+                "av": "1.0.0",
+                "c": "US",
+                "co": "SJC",
+                "nt": "cellular",
+                "pl": 0,
+                "sc": "Search",
+                "ys": 0,
+                "yp": 0,
+                "q": "auto",
+                "br": 128,
+                "cd": "AAC",
+                "cl": "IOS_PRODUCER",
+                "eq": 0,
+                "ep": "flat",
+                "th": "obsidian",
+                "ts": now_iso,
+            },
+        ],
+        "users_meta": [
+            {"id": "dev-alpha-0001", "fs": today, "ld": today, "dc": 1, "c": "IN", "p": "android", "v": "standalone"},
+            {"id": "dev-beta-0002", "fs": today, "ld": today, "dc": 1, "c": "US", "p": "ios", "v": "selfhosted"},
+        ],
+        "shards": [
+            {
+                "key": f"ev:{hour}:0",
+                "hour": hour,
+                "updated_at": now_iso,
+                "unique_ids": ["dev-alpha-0001", "dev-beta-0002"],
+                "counts": {
+                    "heartbeats": 4,
+                    "plays": 5,
+                    "play_starts": 5,
+                    "play_engaged": 4,
+                    "play_completes": 3,
+                    "play_skips": 1,
+                    "play_errors": 1,
+                    "resolves_ok": 4,
+                    "resolves_fail": 1,
+                    "cache_hits": 2,
+                    "downloads_ok": 2,
+                    "downloads_fail": 0,
+                    "searches": 3,
+                    "lyrics_opens": 2,
+                    "share_cards": 1,
+                    "spotify_imports": 1,
+                    "sponsor_skips": 2,
+                    "sponsor_sec_saved": 42,
+                    "auto_radio_triggers": 2,
+                    "listening_sec": 720,
+                    "dl_bytes": 12582912,
+                },
+                "events": [
+                    {
+                        "id": "evt-res-1",
+                        "install_id": "dev-alpha-0001",
+                        "type": "ytm_resolve",
+                        "ts": now_iso,
+                        "client": "ANDROID_MUSIC",
+                        "latency_ms": 180,
+                        "bitrate_kbps": 256,
+                        "codec": "OPUS",
+                        "cache_hit": False,
+                        "success": True,
+                    },
+                    {
+                        "id": "evt-res-2",
+                        "install_id": "dev-beta-0002",
+                        "type": "ytm_resolve",
+                        "ts": now_iso,
+                        "client": "VISIONOS",
+                        "latency_ms": 940,
+                        "bitrate_kbps": 160,
+                        "codec": "OPUS",
+                        "cache_hit": True,
+                        "success": True,
+                    },
+                    {
+                        "id": "evt-res-fail",
+                        "install_id": "dev-beta-0002",
+                        "type": "ytm_resolve",
+                        "ts": now_iso,
+                        "client": "IOS_PRODUCER",
+                        "latency_ms": 1850,
+                        "success": False,
+                        "error": "HTTP 403",
+                    },
+                    {
+                        "id": "evt-dl-1",
+                        "install_id": "dev-alpha-0001",
+                        "type": "download",
+                        "ts": now_iso,
+                        "engine": "native_chunked",
+                        "bytes": 12582912,
+                        "mbps": 14.5,
+                        "success": True,
+                    },
+                    {
+                        "id": "evt-play-1",
+                        "install_id": "dev-alpha-0001",
+                        "type": "play_start",
+                        "ts": now_iso,
+                        "track_key": "ytm:abc123",
+                        "title": "Midnight Drive",
+                        "artist": "Kuro Synth",
+                    },
+                ],
+            }
+        ],
+    }
+
+    assert client.portal is not None
+    # Ingest twice to verify shard & event deduplication (no double counting)
+    client.portal.call(client.app.state.telemetry.ingest_snapshot, snapshot_payload)
+    client.portal.call(client.app.state.telemetry.ingest_snapshot, snapshot_payload)
+
+    res = client.get("/api/admin/analytics?window=7d", headers=admin_headers)
+    assert res.status_code == 200
+    body = res.json()
+
+    assert body["presence"]["online_now"] == 2
+    assert body["presence"]["playing_now"] == 1
+    assert body["presence"]["idle_now"] == 1
+    assert body["growth"]["dau"] == 2
+    assert body["growth"]["mau"] == 2
+    assert body["growth"]["stickiness_pct"] == 100.0
+    assert body["growth"]["ytm_premium_pct"] == 50.0
+    assert body["funnel"]["play_attempts"] == 5
+    assert body["funnel"]["engaged_plays"] == 4
+    assert body["funnel"]["resolve_success_pct"] == 80.0
+    assert body["latency"]["samples_count"] == 3
+    assert body["latency"]["p50_ms"] == 940.0
+    assert body["downloads"]["total_mb"] == 12.0
+    assert body["downloads"]["avg_mbps"] == 14.5
+    assert body["features"]["sponsor_skips"] == 2
+    assert body["features"]["share_cards"] == 1
+    assert body["top_content"]["edge_top_tracks"][0]["title"] == "Midnight Drive"
+    assert body["diagnostics"]["recent_errors"][0]["error"] == "HTTP 403"
+    assert body["server_telemetry"]["total_requests"] >= 1
+    assert body["server_urls"]["history"][0]["tunnel_url"] == "https://abc-sample.trycloudflare.com"
+
+    # Server URL bundle & webhook notification (when webhook unset)
+    srv_url = client.get("/api/admin/server-url", headers=admin_headers)
+    assert srv_url.status_code == 200
+    assert "local_urls" in srv_url.json()
+
+    notify_res = client.post("/api/admin/server-url/notify", headers=admin_headers)
+    assert notify_res.status_code == 200
+    assert notify_res.json()["sent"] is False
+    assert "local_urls" in notify_res.json()["urls"]
+
+
+
 
 

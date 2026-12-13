@@ -36,6 +36,11 @@ class Settings(BaseSettings):
     tunnel_metrics_url: str | None = Field(default=None, alias="TUNNEL_METRICS_URL")
     cf_discovery_url: str | None = Field(default=None, alias="CF_DISCOVERY_URL")
     cf_discovery_secret: str | None = Field(default=None, alias="CF_DISCOVERY_SECRET")
+    public_server_url: str | None = Field(default=None, alias="PUBLIC_SERVER_URL")
+    server_url_webhook: str | None = Field(default=None, alias="SERVER_URL_WEBHOOK")
+    telemetry_sync_interval_seconds: int = Field(
+        default=60, alias="TELEMETRY_SYNC_INTERVAL_SECONDS"
+    )
 
     @property
     def db_path(self) -> Path:

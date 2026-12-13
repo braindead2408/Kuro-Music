@@ -83,6 +83,10 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
           <span>Overview</span>
         </button>
+        <button class="nav-item admin-only hidden" data-tab="analytics">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="M7 14l4-4 4 3 5-6"/></svg>
+          <span>Analytics</span>
+        </button>
         <button class="nav-item" data-tab="library">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
           <span>Library</span>
@@ -158,6 +162,17 @@
       <section id="tab-overview" class="tab-panel active">
         <div class="stats-grid" id="overview-stats"></div>
 
+        <div class="glass-card panel-card mb-md admin-only hidden" id="overview-urls-card">
+          <div class="card-header">
+            <h3>Server Endpoints &amp; Cloudflare Discovery Hub</h3>
+            <div class="inline-actions">
+              <button id="overview-send-url-btn" type="button" class="btn btn-secondary btn-xs">Send Server URL Webhook</button>
+              <button type="button" class="btn btn-ghost btn-xs" data-goto="analytics">Open Analytics</button>
+            </div>
+          </div>
+          <div id="overview-urls-grid" class="urls-grid"></div>
+        </div>
+
         <div class="two-col">
           <div class="glass-card panel-card">
             <div class="card-header">
@@ -202,6 +217,136 @@
               <button class="btn btn-ghost btn-sm" data-goto="ytm">View All</button>
             </div>
             <div id="overview-jobs-list" class="list-stack"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: Analytics (Edge KV Heartbeat + Backend Intelligence) -->
+      <section id="tab-analytics" class="tab-panel">
+        <div class="toolbar glass-card">
+          <div class="segmented-tabs compact" id="analytics-window-tabs">
+            <button type="button" class="seg-btn" data-analytics-window="24h">24H</button>
+            <button type="button" class="seg-btn active" data-analytics-window="7d">7D</button>
+            <button type="button" class="seg-btn" data-analytics-window="30d">30D</button>
+          </div>
+          <div class="inline-actions" style="align-items:center; flex-wrap:wrap;">
+            <span id="analytics-worker-badge" class="badge">Checking Edge Worker...</span>
+            <label class="checkbox-label">
+              <input id="analytics-autorefresh" type="checkbox" checked />
+              <span>Live (15s)</span>
+            </label>
+            <button id="analytics-sync-btn" type="button" class="btn btn-secondary btn-sm">Sync Edge KV</button>
+            <button id="analytics-send-url-btn" type="button" class="btn btn-primary btn-sm">Send Server URL</button>
+          </div>
+        </div>
+
+        <div id="analytics-worker-banner" class="alert-banner hidden"></div>
+
+        <!-- Server URL & Tunnel Hub -->
+        <div class="glass-card panel-card">
+          <div class="card-header">
+            <h3>Live Server URLs &amp; Tunnel Rotation</h3>
+            <span id="analytics-sync-ts" class="muted small">Never synced</span>
+          </div>
+          <div id="analytics-urls-grid" class="urls-grid"></div>
+          <div id="analytics-tunnel-history" class="mt-sm"></div>
+        </div>
+
+        <!-- Hero KPI Bento Grid -->
+        <div id="analytics-kpis" class="stats-grid analytics-kpis"></div>
+
+        <!-- Time-Series Chart + Live Presence Radar -->
+        <div class="two-col">
+          <div class="glass-card panel-card">
+            <div class="card-header">
+              <h3>Activity &amp; Listening Volume</h3>
+              <span id="analytics-ts-meta" class="muted small">Plays · Active Devices · Listening Min</span>
+            </div>
+            <div id="analytics-timeseries" class="chart-wrap"></div>
+          </div>
+
+          <div class="glass-card panel-card">
+            <div class="card-header">
+              <h3>Live KV Heartbeat Radar <span id="analytics-live-pill" class="badge badge-success">0 Online</span></h3>
+              <span class="muted small">4m KV TTL</span>
+            </div>
+            <div id="analytics-live-devices" class="list-stack scroll-panel"></div>
+          </div>
+        </div>
+
+        <!-- Edge Geo/Colo + Play Conversion Funnel -->
+        <div class="two-col">
+          <div class="glass-card panel-card">
+            <div class="card-header">
+              <h3>Edge Geo, Cloudflare PoPs &amp; Clients</h3>
+              <span class="muted small">Privacy-safe request.cf</span>
+            </div>
+            <div id="analytics-geo" class="stack-md"></div>
+          </div>
+
+          <div class="glass-card panel-card">
+            <div class="card-header">
+              <h3>Playback Conversion Funnel</h3>
+              <span id="analytics-funnel-meta" class="badge">Engagement</span>
+            </div>
+            <div id="analytics-funnel" class="stack-sm"></div>
+          </div>
+        </div>
+
+        <!-- Latency Percentiles + InnerTube Client Reliability -->
+        <div class="two-col">
+          <div class="glass-card panel-card">
+            <div class="card-header">
+              <h3>Stream Resolve Latency (p50 / p95 / p99)</h3>
+              <span id="analytics-lat-pills" class="muted small">0 samples</span>
+            </div>
+            <div id="analytics-latency-buckets" class="stack-sm"></div>
+          </div>
+
+          <div class="glass-card panel-card">
+            <div class="card-header">
+              <h3>Audio Client &amp; Engine Matrix</h3>
+              <span class="muted small">Success % · Cache Hits · Latency</span>
+            </div>
+            <div id="analytics-clients" class="list-stack"></div>
+          </div>
+        </div>
+
+        <!-- Quality/Downloads + Cohort Retention -->
+        <div class="two-col">
+          <div class="glass-card panel-card">
+            <div class="card-header">
+              <h3>Bitrate, Codecs &amp; Download Throughput</h3>
+              <span id="analytics-dl-badge" class="badge">0 MB</span>
+            </div>
+            <div id="analytics-quality-dl" class="stack-md"></div>
+          </div>
+
+          <div class="glass-card panel-card">
+            <div class="card-header">
+              <h3>Cohort Retention &amp; Feature Adoption</h3>
+              <span class="muted small">D0 -> D7 Retention + DSP/UX</span>
+            </div>
+            <div id="analytics-cohorts-features" class="stack-md"></div>
+          </div>
+        </div>
+
+        <!-- Top Content + Error & FastAPI Server Telemetry -->
+        <div class="two-col">
+          <div class="glass-card panel-card">
+            <div class="card-header">
+              <h3>Top Tracks, Artists &amp; Queries</h3>
+              <span class="muted small">Edge + Local History</span>
+            </div>
+            <div id="analytics-top-content" class="stack-md"></div>
+          </div>
+
+          <div class="glass-card panel-card">
+            <div class="card-header">
+              <h3>Backend API Telemetry &amp; Error Diagnostics</h3>
+              <span id="analytics-srv-badge" class="badge">FastAPI</span>
+            </div>
+            <div id="analytics-diagnostics" class="stack-md"></div>
           </div>
         </div>
       </section>

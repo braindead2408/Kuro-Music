@@ -154,3 +154,101 @@ CREATE INDEX IF NOT EXISTS idx_play_history_user_time ON play_history(user_id, p
 CREATE INDEX IF NOT EXISTS idx_playlist_items_order ON playlist_items(playlist_id, position);
 CREATE INDEX IF NOT EXISTS idx_refresh_tokens_user ON refresh_tokens(user_id);
 CREATE INDEX IF NOT EXISTS idx_download_jobs_user ON download_jobs(user_id, created_at DESC);
+
+-- Telemetry & Edge Analytics Warehouse (populated from Cloudflare Worker + KV)
+CREATE TABLE IF NOT EXISTS telemetry_devices (
+    install_id TEXT PRIMARY KEY,
+    first_seen_day TEXT NOT NULL,
+    last_seen_day TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    days_active INTEGER NOT NULL DEFAULT 1,
+    country TEXT,
+    colo TEXT,
+    variant TEXT,
+    platform TEXT,
+    app_version TEXT,
+    os_version TEXT,
+    device_model TEXT,
+    ytm_signed_in INTEGER NOT NULL DEFAULT 0,
+    ytm_premium INTEGER NOT NULL DEFAULT 0,
+    theme_id TEXT,
+    eq_preset TEXT,
+    eq_enabled INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS telemetry_daily_active (
+    day TEXT NOT NULL,
+    install_id TEXT NOT NULL,
+    country TEXT,
+    variant TEXT,
+    platform TEXT,
+    PRIMARY KEY (day, install_id)
+);
+
+CREATE TABLE IF NOT EXISTS telemetry_shards (
+    shard_key TEXT PRIMARY KEY,
+    hour TEXT NOT NULL,
+    listening_sec INTEGER NOT NULL DEFAULT 0,
+    dl_bytes INTEGER NOT NULL DEFAULT 0,
+    plays INTEGER NOT NULL DEFAULT 0,
+    play_starts INTEGER NOT NULL DEFAULT 0,
+    play_engaged INTEGER NOT NULL DEFAULT 0,
+    play_completes INTEGER NOT NULL DEFAULT 0,
+    play_skips INTEGER NOT NULL DEFAULT 0,
+    play_errors INTEGER NOT NULL DEFAULT 0,
+    resolves_ok INTEGER NOT NULL DEFAULT 0,
+    resolves_fail INTEGER NOT NULL DEFAULT 0,
+    cache_hits INTEGER NOT NULL DEFAULT 0,
+    downloads_ok INTEGER NOT NULL DEFAULT 0,
+    downloads_fail INTEGER NOT NULL DEFAULT 0,
+    searches INTEGER NOT NULL DEFAULT 0,
+    lyrics_opens INTEGER NOT NULL DEFAULT 0,
+    share_cards INTEGER NOT NULL DEFAULT 0,
+    spotify_imports INTEGER NOT NULL DEFAULT 0,
+    sponsor_skips INTEGER NOT NULL DEFAULT 0,
+    sponsor_sec_saved INTEGER NOT NULL DEFAULT 0,
+    auto_radio_triggers INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS telemetry_events (
+    id TEXT PRIMARY KEY,
+    install_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    ts TEXT NOT NULL,
+    day TEXT NOT NULL,
+    hour TEXT NOT NULL,
+    country TEXT,
+    colo TEXT,
+    variant TEXT,
+    platform TEXT,
+    client TEXT,
+    latency_ms INTEGER,
+    bitrate_kbps INTEGER,
+    codec TEXT,
+    quality TEXT,
+    cache_hit INTEGER,
+    success INTEGER,
+    track_key TEXT,
+    title TEXT,
+    artist TEXT,
+    query TEXT,
+    error TEXT,
+    engine TEXT,
+    bytes INTEGER,
+    mbps REAL,
+    saved_sec INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS telemetry_tunnel_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tunnel_url TEXT NOT NULL,
+    worker_url TEXT,
+    recorded_at TEXT NOT NULL,
+    UNIQUE (tunnel_url, recorded_at)
+);
+
+CREATE INDEX IF NOT EXISTS idx_telemetry_events_day ON telemetry_events(day, event_type);
+CREATE INDEX IF NOT EXISTS idx_telemetry_events_ts ON telemetry_events(ts DESC);
+CREATE INDEX IF NOT EXISTS idx_telemetry_shards_hour ON telemetry_shards(hour);
+CREATE INDEX IF NOT EXISTS idx_telemetry_daily_day ON telemetry_daily_active(day);

@@ -8,6 +8,7 @@ import TrackPlayer, {
   IOSCategory,
   IOSCategoryMode,
   RepeatMode,
+  State,
   Track,
 } from "react-native-track-player";
 import { applyNativeEq } from "../../modules/kuro-audio-fx";
@@ -15,6 +16,7 @@ import { kuroApi, resolvePlaybackStream } from "../api/client";
 import { isStandaloneYtm } from "../config/variant";
 import { offlineManager } from "./offlineManager";
 import { fetchMusicSkipSegments, type SkipSegment } from "./sponsorBlock";
+import { telemetry } from "./telemetry";
 import { ytmDirect } from "./ytmDirect";
 import { useAppStore } from "../store/useAppStore";
 import { extractAmbientPalette } from "../theme/tokens";
@@ -29,6 +31,7 @@ let skipCheckedKey: string | null = null;
 let lastSkippedBoundary = -1;
 let radioSeededForKey: string | null = null;
 let sleepStopAfterTrackKey: string | null = null;
+let engagedTrackKey: string | null = null;
 const trackLoudnessScale = new Map<string, number>();
 
 function computeNormalizationScale(loudnessDb?: number): number {
@@ -92,13 +95,30 @@ function startCrossfadeWatcher(): void {
             Math.abs(lastSkippedBoundary - seg.end) > 0.5
           ) {
             lastSkippedBoundary = seg.end;
+            const savedSec = Math.max(1, Math.round(seg.end - prog.position));
+            telemetry.track({
+              type: "sponsor_skip",
+              saved_sec: savedSec,
+              track_key: currentTrack.key,
+            });
             await TrackPlayer.seekTo(seg.end).catch(() => {});
             break;
           }
         }
       }
 
-      // 3. Crossfade + Volume Normalization + Sleep Fade
+      // 3. Engaged-listen milestone (>=30s) & Play Completion
+      if (prog.position >= 30 && engagedTrackKey !== currentTrack.key) {
+        engagedTrackKey = currentTrack.key;
+        telemetry.track({
+          type: "play_engaged",
+          track_key: currentTrack.key,
+          title: currentTrack.title,
+          artist: currentTrack.artist,
+        });
+      }
+
+      // 4. Crossfade + Volume Normalization + Sleep Fade
       let fadeFactor = 1.0;
       if (crossfadeEnabled && prog.duration > crossfadeSeconds + 1) {
         const remaining = prog.duration - prog.position;
@@ -185,6 +205,12 @@ async function toRNTPTrackAsync(
 
   try {
     const resolved = await resolvePlaybackStream(track, quality);
+    telemetry.setActiveStreamMeta({
+      client: resolved.clientUsed ?? (track.sourceType === "local" ? "LOCAL_SERVER" : "YTM"),
+      codec: resolved.codec ?? "",
+      bitrateKbps: resolved.bitrateKbps ?? 0,
+      isPremium: resolved.isPremium ?? false,
+    });
     if (resolved.loudnessDb !== undefined) {
       trackLoudnessScale.set(track.key, computeNormalizationScale(resolved.loudnessDb));
     }
@@ -271,8 +297,30 @@ export const audioPlayer = {
         progressUpdateEventInterval: 1,
       });
       await TrackPlayer.setRepeatMode(RepeatMode.Off);
-      TrackPlayer.addEventListener(Event.PlaybackError, () => {
+      TrackPlayer.addEventListener(Event.PlaybackState, (ev) => {
+        telemetry.setPlaybackState(ev.state === State.Playing);
+      });
+      TrackPlayer.addEventListener(Event.PlaybackQueueEnded, () => {
         const curr = useAppStore.getState().currentTrack;
+        if (curr) {
+          telemetry.track({
+            type: "play_complete",
+            track_key: curr.key,
+            title: curr.title,
+            artist: curr.artist,
+          });
+        }
+        telemetry.setPlaybackState(false);
+      });
+      TrackPlayer.addEventListener(Event.PlaybackError, (ev) => {
+        const curr = useAppStore.getState().currentTrack;
+        telemetry.track({
+          type: "play_error",
+          track_key: curr?.key,
+          title: curr?.title,
+          artist: curr?.artist,
+          error: ev?.message || "RNTP playback error",
+        });
         if (isStandaloneYtm && curr?.ytmVideoId) {
           ytmDirect.invalidateStream(curr.ytmVideoId);
         }
@@ -297,6 +345,12 @@ export const audioPlayer = {
     const immediateTrack = tracks[safeIdx];
 
     if (immediateTrack) {
+      telemetry.track({
+        type: "play_attempt",
+        track_key: immediateTrack.key,
+        title: immediateTrack.title,
+        artist: immediateTrack.artist,
+      });
       const store = useAppStore.getState();
       store.setCurrentTrack(immediateTrack);
       store.setLoadingTrackKey(immediateTrack.key);
@@ -480,6 +534,14 @@ export const audioPlayer = {
     }
 
     store.setCurrentTrack(track);
+    if (engagedTrackKey !== track.key) {
+      telemetry.track({
+        type: "play_start",
+        track_key: track.key,
+        title: track.title,
+        artist: track.artist,
+      });
+    }
     extractAmbientPalette(track.coverUrl).then((palette) => {
       useAppStore.getState().setAmbientPalette(palette);
     });
@@ -540,6 +602,12 @@ export const audioPlayer = {
             const toAppend = resolved.filter((p) => !seenNow.has(p.unified.key));
             if (toAppend.length === 0) return;
 
+            telemetry.track({
+              type: "auto_radio",
+              track_key: track.key,
+              title: track.title,
+              artist: track.artist,
+            });
             await TrackPlayer.add(toAppend.map((p) => p.rntp));
             useAppStore
               .getState()
@@ -573,6 +641,10 @@ export const audioPlayer = {
 
   async next(): Promise<void> {
     try {
+      const curr = useAppStore.getState().currentTrack;
+      if (curr) {
+        telemetry.track({ type: "play_skip", track_key: curr.key, title: curr.title });
+      }
       await TrackPlayer.skipToNext();
       const idx = await TrackPlayer.getActiveTrackIndex();
       if (idx !== undefined) {

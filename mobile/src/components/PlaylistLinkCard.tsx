@@ -11,6 +11,7 @@ import {
 import { Download, Link2, X } from "lucide-react-native";
 import { extractYtmPlaylistId, kuroApi } from "../api/client";
 import { isStandaloneYtm } from "../config/variant";
+import { telemetry } from "../services/telemetry";
 import { extractSpotifyEmbedTarget } from "../services/ytmDirect";
 import { useAppStore } from "../store/useAppStore";
 import { theme } from "../theme/tokens";
@@ -58,6 +59,9 @@ export const PlaylistLinkCard: React.FC<PlaylistLinkCardProps> = ({
           })
         : await kuroApi.getYtmPlaylistDetail(ytmPlaylistId!);
 
+      if (spotifyTarget) {
+        telemetry.track({ type: "spotify_import", query: detail.title });
+      }
       setUrlInput("");
       setMatchStatus(null);
       onPlaylistLoaded(detail, autoDownload);

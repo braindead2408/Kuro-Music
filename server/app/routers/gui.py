@@ -160,3 +160,54 @@ async def clear_admin_logs(
 ) -> None:
     get_log_buffer().clear()
 
+
+@router.get("/api/admin/analytics")
+async def get_admin_analytics(
+    request: Request,
+    window: str = Query(default="7d", pattern=r"^(24h|7d|30d)$"),
+    sync: bool = Query(default=False),
+    _admin: UserOut = Depends(require_admin),
+) -> dict:
+    telemetry = getattr(request.app.state, "telemetry", None)
+    if telemetry is None:
+        return {"error": "Telemetry service unavailable"}
+
+    await telemetry.sync_from_worker(force=sync)
+    return await telemetry.get_analytics_report(
+        window=window,
+        tunnel_sync=getattr(request.app.state, "tunnel_sync", None),
+        ytm_service=getattr(request.app.state, "ytm", None),
+        jam_manager=getattr(request.app.state, "jam", None),
+    )
+
+
+@router.post("/api/admin/analytics/sync")
+async def sync_admin_analytics(
+    request: Request,
+    _admin: UserOut = Depends(require_admin),
+) -> dict:
+    telemetry = getattr(request.app.state, "telemetry", None)
+    if telemetry is None:
+        return {"synced": False, "reason": "Telemetry service unavailable"}
+    return await telemetry.sync_from_worker(force=True)
+
+
+@router.get("/api/admin/server-url")
+async def get_admin_server_url(
+    request: Request,
+    _admin: UserOut = Depends(require_admin),
+) -> dict:
+    tunnel_sync = getattr(request.app.state, "tunnel_sync", None)
+    return tunnel_sync.status_dict() if tunnel_sync else {}
+
+
+@router.post("/api/admin/server-url/notify")
+async def notify_admin_server_url(
+    request: Request,
+    _admin: UserOut = Depends(require_admin),
+) -> dict:
+    tunnel_sync = getattr(request.app.state, "tunnel_sync", None)
+    if tunnel_sync is None:
+        return {"sent": False, "reason": "TunnelSyncService unavailable"}
+    return await tunnel_sync.send_server_url_now()
+
