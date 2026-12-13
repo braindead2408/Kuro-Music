@@ -2,7 +2,7 @@ import type { ConfigContext, ExpoConfig } from "expo/config";
 
 export type KuroAppVariant = "selfhosted" | "standalone";
 
-const DEFAULT_VARIANT: KuroAppVariant = "selfhosted";
+const DEFAULT_VARIANT: KuroAppVariant = "standalone";
 
 export default (_ctx: ConfigContext): ExpoConfig => {
   const rawVariant = process.env.KURO_APP_VARIANT?.trim().toLowerCase();

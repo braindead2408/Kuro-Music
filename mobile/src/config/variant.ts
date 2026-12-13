@@ -2,7 +2,7 @@ import Constants from "expo-constants";
 
 export type KuroAppVariant = "selfhosted" | "standalone";
 
-export const DEFAULT_APP_VARIANT: KuroAppVariant = "selfhosted";
+export const DEFAULT_APP_VARIANT: KuroAppVariant = "standalone";
 
 const configuredVariant = Constants.expoConfig?.extra?.appVariant;
 
