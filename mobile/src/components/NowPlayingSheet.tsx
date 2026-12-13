@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -43,7 +43,7 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { RepeatMode, State, usePlaybackState, useProgress } from "react-native-track-player";
+import TrackPlayer, { RepeatMode, State, usePlaybackState, useProgress } from "react-native-track-player";
 import { fetchLyricsFromLRCLIB, kuroApi } from "../api/client";
 import { isStandaloneYtm } from "../config/variant";
 import { audioPlayer } from "../services/audioPlayer";
@@ -96,6 +96,7 @@ export const NowPlayingSheet: React.FC = () => {
   const isScrubbing = useSharedValue(false);
   const scrubRatio = useSharedValue(0);
   const [previewTime, setPreviewTime] = useState<number | null>(null);
+  const seekHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -151,20 +152,36 @@ export const NowPlayingSheet: React.FC = () => {
       }
     });
 
-  const commitSeek = (ratio: number) => {
-    const dur = progress.duration || currentTrack?.duration || 0;
-    if (dur > 0) {
-      audioPlayer.seekTo(ratio * dur);
+  const commitSeek = async (ratio: number) => {
+    const clamped = Math.min(1, Math.max(0, ratio));
+    let dur = progress.duration || currentTrack?.duration || 0;
+    if (dur <= 0) {
+      const liveProg = await TrackPlayer.getProgress().catch(() => null);
+      dur = liveProg?.duration || 0;
     }
-    setPreviewTime(null);
+    if (dur > 0) {
+      const targetSec = clamped * dur;
+      setPreviewTime(targetSec);
+      if (seekHoldTimerRef.current) clearTimeout(seekHoldTimerRef.current);
+      seekHoldTimerRef.current = setTimeout(() => {
+        setPreviewTime(null);
+      }, 450);
+      await audioPlayer.seekTo(targetSec).catch(() => {});
+    } else {
+      setPreviewTime(null);
+    }
   };
 
   const updatePreview = (ratio: number) => {
     const dur = progress.duration || currentTrack?.duration || 0;
-    setPreviewTime(ratio * dur);
+    if (dur > 0) {
+      setPreviewTime(ratio * dur);
+    }
   };
 
-  const scrubGesture = Gesture.Pan()
+  const scrubPan = Gesture.Pan()
+    .minDistance(4)
+    .activeOffsetX([-4, 4])
     .onBegin((e) => {
       isScrubbing.value = true;
       const ratio = Math.min(1, Math.max(0, e.x / Math.max(1, scrubberWidth.value)));
@@ -176,10 +193,25 @@ export const NowPlayingSheet: React.FC = () => {
       scrubRatio.value = ratio;
       runOnJS(updatePreview)(ratio);
     })
-    .onEnd(() => {
+    .onFinalize((e, success) => {
       isScrubbing.value = false;
-      runOnJS(commitSeek)(scrubRatio.value);
+      if (success) {
+        const ratio = Math.min(1, Math.max(0, e.x / Math.max(1, scrubberWidth.value)));
+        scrubRatio.value = ratio;
+        runOnJS(commitSeek)(ratio);
+      }
     });
+
+  const scrubTap = Gesture.Tap()
+    .maxDistance(12)
+    .onEnd((e, success) => {
+      if (!success) return;
+      const ratio = Math.min(1, Math.max(0, e.x / Math.max(1, scrubberWidth.value)));
+      scrubRatio.value = ratio;
+      runOnJS(commitSeek)(ratio);
+    });
+
+  const scrubGesture = Gesture.Race(scrubPan, scrubTap);
 
   const animatedSheetStyle = useAnimatedStyle(() => ({
     transform: [{ translateY: translateY.value }],
@@ -461,6 +493,7 @@ export const NowPlayingSheet: React.FC = () => {
             <View style={styles.scrubberWrap}>
               <GestureDetector gesture={scrubGesture}>
                 <View
+                  collapsable={false}
                   style={styles.scrubHitArea}
                   onLayout={(e) => {
                     scrubberWidth.value = e.nativeEvent.layout.width;
@@ -980,16 +1013,16 @@ const styles = StyleSheet.create({
     marginBottom: 16,
   },
   scrubHitArea: {
-    paddingVertical: 10,
+    paddingVertical: 14,
   },
   scrubTrack: {
-    height: 3,
+    height: 4,
     borderRadius: 2,
     backgroundColor: "rgba(255,255,255,0.16)",
     overflow: "hidden",
   },
   scrubFill: {
-    height: 3,
+    height: 4,
     borderRadius: 2,
   },
   timeRow: {
