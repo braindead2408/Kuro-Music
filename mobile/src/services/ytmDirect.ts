@@ -1,5 +1,4 @@
 import axios from "axios";
-import { Platform } from "react-native";
 import { upgradeHdCoverUrl } from "../api/client";
 import type {
   YTMAuthStatusDTO,
@@ -12,11 +11,14 @@ import type {
 } from "../types/music";
 
 const YTM_ORIGIN = "https://music.youtube.com";
+const YT_WWW_ORIGIN = "https://www.youtube.com";
 const DEFAULT_WEB_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-const IOS_CLIENT_UA =
-  "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+const VISIONOS_UA =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+const IOS_PRODUCER_UA =
+  "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
 const ANDROID_VR_UA =
   "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
 
@@ -32,6 +34,7 @@ export interface ResolvedYtmAudioStream {
   url: string;
   headers: Record<string, string>;
   mimeType: string;
+  durationSeconds?: number;
   expiresAt: number;
 }
 
@@ -40,6 +43,76 @@ interface CachedStreamEntry extends ResolvedYtmAudioStream {
 }
 
 const streamCache = new Map<string, CachedStreamEntry>();
+let cachedVisitorData: string | null = null;
+
+// ---------------------------------------------------------------------------
+// Region / Locale Detection
+// ---------------------------------------------------------------------------
+const TIMEZONE_TO_COUNTRY: Record<string, string> = {
+  "Asia/Kolkata": "IN",
+  "Asia/Calcutta": "IN",
+  "Asia/Mumbai": "IN",
+  "Europe/London": "GB",
+  "Asia/Tokyo": "JP",
+  "Asia/Seoul": "KR",
+  "Australia/Sydney": "AU",
+  "Australia/Melbourne": "AU",
+  "Australia/Brisbane": "AU",
+  "Australia/Perth": "AU",
+  "America/Toronto": "CA",
+  "America/Vancouver": "CA",
+  "America/Montreal": "CA",
+  "Europe/Berlin": "DE",
+  "Europe/Paris": "FR",
+  "Europe/Madrid": "ES",
+  "Europe/Rome": "IT",
+  "Europe/Amsterdam": "NL",
+  "America/Sao_Paulo": "BR",
+  "America/Mexico_City": "MX",
+  "Asia/Singapore": "SG",
+  "Asia/Dubai": "AE",
+  "Asia/Manila": "PH",
+  "Asia/Jakarta": "ID",
+  "Asia/Bangkok": "TH",
+  "Asia/Karachi": "PK",
+  "Asia/Dhaka": "BD",
+};
+
+export function detectUserRegion(): { hl: string; gl: string } {
+  let hl = "en";
+  let localeRegion: string | null = null;
+  let tzRegion: string | null = null;
+
+  try {
+    const resolved = Intl.DateTimeFormat().resolvedOptions();
+    if (resolved.locale) {
+      const parts = resolved.locale.split(/[-_]/);
+      if (parts[0] && /^[a-z]{2}$/i.test(parts[0])) {
+        hl = parts[0].toLowerCase();
+      }
+      for (let i = 1; i < parts.length; i++) {
+        const seg = parts[i];
+        if (seg && /^[A-Z]{2}$/.test(seg)) {
+          localeRegion = seg;
+          break;
+        }
+      }
+    }
+    if (resolved.timeZone && TIMEZONE_TO_COUNTRY[resolved.timeZone]) {
+      tzRegion = TIMEZONE_TO_COUNTRY[resolved.timeZone] ?? null;
+    }
+  } catch {
+    // Fallback below
+  }
+
+  // Prefer explicit non-US locale region; otherwise prefer timezone country (handles en-US Android defaults in India/EU/etc.)
+  const gl =
+    localeRegion && localeRegion !== "US"
+      ? localeRegion
+      : tzRegion ?? localeRegion ?? "US";
+
+  return { hl, gl };
+}
 
 // ---------------------------------------------------------------------------
 // Pure TypeScript SHA-1 (used for YouTube SAPISIDHASH Authorization header)
@@ -196,12 +269,13 @@ function buildWebRemixHeaders(session?: YTMDirectSession | null): Record<string,
 }
 
 function webRemixContext() {
+  const { hl, gl } = detectUserRegion();
   return {
     client: {
       clientName: "WEB_REMIX",
       clientVersion: "1.20250101.01.00",
-      hl: "en",
-      gl: "US",
+      hl,
+      gl,
     },
   };
 }
@@ -223,6 +297,41 @@ async function postWebRemix(
     }
   );
   return res.data;
+}
+
+async function getVisitorData(): Promise<string | null> {
+  if (cachedVisitorData) return cachedVisitorData;
+  const { hl, gl } = detectUserRegion();
+  try {
+    const res = await axios.post<JsonObj>(
+      `${YT_WWW_ORIGIN}/youtubei/v1/visitor_id?prettyPrint=false`,
+      {
+        context: {
+          client: {
+            clientName: "VISIONOS",
+            clientVersion: "1.02",
+            hl,
+            gl,
+          },
+        },
+      },
+      {
+        headers: {
+          "User-Agent": VISIONOS_UA,
+          "Content-Type": "application/json",
+        },
+        timeout: 8000,
+      }
+    );
+    const vd = asObj(res.data.responseContext)?.visitorData;
+    if (typeof vd === "string" && vd) {
+      cachedVisitorData = vd;
+      return vd;
+    }
+  } catch {
+    // Non-fatal fallback
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -356,7 +465,6 @@ function parseResponsiveTrack(item: JsonObj): YTMTrackDTO | null {
     .map((r) => String(r.text).trim())
     .filter((txt) => txt && txt !== "•" && txt !== "·");
 
-  // Filter out leading type labels like "Song" / "Video" / durations
   const cleanedMeta: string[] = [];
   let duration: number | null = null;
   for (const token of metaRuns) {
@@ -431,13 +539,69 @@ function parseTwoRowItem(item: JsonObj): {
       },
     };
   }
+  if (browseId.startsWith("MPREb_") || browseId.startsWith("OLAK")) {
+    return {
+      playlist: {
+        playlist_id: browseId,
+        title: title || "Album",
+        subtitle: subtitle || null,
+        cover_url: coverUrl,
+      },
+    };
+  }
   return {};
+}
+
+function parseShelvesFromBrowse(root: unknown): YTMHomeShelfDTO[] {
+  const shelves: YTMHomeShelfDTO[] = [];
+  const shelfNodes = [
+    ...walkCollect(root, "musicCarouselShelfRenderer", 12),
+    ...walkCollect(root, "musicShelfRenderer", 8),
+  ];
+
+  for (const shelf of shelfNodes) {
+    const header =
+      asObj(asObj(shelf.header)?.musicCarouselShelfBasicHeaderRenderer) ??
+      asObj(shelf.header);
+    const title = runsToText(header?.title) || runsToText(shelf.title) || "Recommended";
+    const tracks: YTMTrackDTO[] = [];
+    const playlists: YTMHomeShelfDTO["playlists"] = [];
+
+    for (const rawItem of asArr(shelf.contents).slice(0, 24)) {
+      const obj = asObj(rawItem);
+      if (!obj) continue;
+      const listItem = asObj(obj.musicResponsiveListItemRenderer);
+      if (listItem) {
+        const t = parseResponsiveTrack(listItem);
+        if (t) tracks.push(t);
+        continue;
+      }
+      const twoRow = asObj(obj.musicTwoRowItemRenderer);
+      if (twoRow) {
+        const parsed = parseTwoRowItem(twoRow);
+        if (parsed.track) tracks.push(parsed.track);
+        else if (parsed.playlist) playlists.push(parsed.playlist);
+      }
+    }
+
+    if (tracks.length > 0 || playlists.length > 0) {
+      shelves.push({ title, tracks, playlists });
+    }
+  }
+  return shelves;
 }
 
 function normalizePlaylistBrowseId(rawId: string): string {
   const trimmed = rawId.trim();
   if (trimmed === "LM" || trimmed === "VLLM") return "VLLM";
-  return trimmed.startsWith("VL") ? trimmed : `VL${trimmed}`;
+  if (
+    trimmed.startsWith("VL") ||
+    trimmed.startsWith("MPREb_") ||
+    trimmed.startsWith("FEmusic_")
+  ) {
+    return trimmed;
+  }
+  return `VL${trimmed}`;
 }
 
 function extractStreamExpiry(url: string, fallbackSeconds = 14400): number {
@@ -457,10 +621,40 @@ function extractStreamExpiry(url: string, fallbackSeconds = 14400): number {
   return now + fallbackSeconds * 1000;
 }
 
+async function probeStreamReachable(url: string, userAgent: string): Promise<boolean> {
+  try {
+    const res = await fetch(url, {
+      method: "GET",
+      headers: {
+        "User-Agent": userAgent,
+        Range: "bytes=0-1023",
+      },
+    });
+    if (res.status !== 200 && res.status !== 206) {
+      return false;
+    }
+    const midRes = await fetch(url, {
+      method: "GET",
+      headers: {
+        "User-Agent": userAgent,
+        Range: "bytes=262144-262145",
+      },
+    });
+    // 206 (reachable), 200 (full), or 416 (track shorter than 256KB) are valid; 403/404 are blocked.
+    return midRes.status === 200 || midRes.status === 206 || midRes.status === 416;
+  } catch {
+    return false;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Public Standalone InnerTube Client
 // ---------------------------------------------------------------------------
 export const ytmDirect = {
+  invalidateStream(videoId: string): void {
+    streamCache.delete(videoId);
+  },
+
   async connectAccount(
     cookies: string,
     userAgent?: string,
@@ -542,42 +736,33 @@ export const ytmDirect = {
   },
 
   async getHomeHub(session?: YTMDirectSession | null): Promise<YTMHomeHubDTO> {
-    const [homeRes, moodsRes] = await Promise.all([
-      postWebRemix("/youtubei/v1/browse", { browseId: "FEmusic_home" }, session),
+    const [homeRes, chartsRes, moodsRes] = await Promise.all([
+      postWebRemix("/youtubei/v1/browse", { browseId: "FEmusic_home" }, session).catch(
+        () => ({})
+      ),
+      postWebRemix("/youtubei/v1/browse", { browseId: "FEmusic_charts" }, session).catch(
+        () => ({})
+      ),
       postWebRemix("/youtubei/v1/browse", { browseId: "FEmusic_moods_and_genres" }, session).catch(
         () => ({})
       ),
     ]);
 
-    const shelves: YTMHomeShelfDTO[] = [];
-    const carousels = walkCollect(homeRes, "musicCarouselShelfRenderer", 10);
-    for (const shelf of carousels) {
-      const header =
-        asObj(asObj(shelf.header)?.musicCarouselShelfBasicHeaderRenderer) ??
-        asObj(shelf.header);
-      const title = runsToText(header?.title) || "Recommended";
-      const tracks: YTMTrackDTO[] = [];
-      const playlists: YTMHomeShelfDTO["playlists"] = [];
+    const homeShelves = parseShelvesFromBrowse(homeRes);
+    const chartShelves = parseShelvesFromBrowse(chartsRes);
 
-      for (const rawItem of asArr(shelf.contents).slice(0, 18)) {
-        const obj = asObj(rawItem);
-        if (!obj) continue;
-        const listItem = asObj(obj.musicResponsiveListItemRenderer);
-        if (listItem) {
-          const t = parseResponsiveTrack(listItem);
-          if (t) tracks.push(t);
-          continue;
-        }
-        const twoRow = asObj(obj.musicTwoRowItemRenderer);
-        if (twoRow) {
-          const parsed = parseTwoRowItem(twoRow);
-          if (parsed.track) tracks.push(parsed.track);
-          else if (parsed.playlist) playlists.push(parsed.playlist);
-        }
-      }
+    const shelves: YTMHomeShelfDTO[] = [...homeShelves];
+    const seenTitles = new Set(homeShelves.map((s) => s.title.toLowerCase()));
+    const homeTrackCount = homeShelves.reduce((acc, s) => acc + s.tracks.length, 0);
 
-      if (tracks.length > 0 || playlists.length > 0) {
-        shelves.push({ title, tracks, playlists });
+    // Ensure regional playable songs are always present (especially logged-out US/global feeds)
+    if (!session || homeTrackCount < 8) {
+      for (const cs of chartShelves) {
+        const key = cs.title.toLowerCase();
+        if (!seenTitles.has(key) && (cs.tracks.length > 0 || cs.playlists.length > 0)) {
+          seenTitles.add(key);
+          shelves.push(cs);
+        }
       }
     }
 
@@ -636,8 +821,11 @@ export const ytmDirect = {
       };
     }
 
-    const [plRes, likedRes] = await Promise.all([
+    const [plRes, albumRes, likedRes] = await Promise.all([
       postWebRemix("/youtubei/v1/browse", { browseId: "FEmusic_liked_playlists" }, session).catch(
+        () => ({})
+      ),
+      postWebRemix("/youtubei/v1/browse", { browseId: "FEmusic_liked_albums" }, session).catch(
         () => ({})
       ),
       postWebRemix("/youtubei/v1/browse", { browseId: "VLLM" }, session).catch(() => ({})),
@@ -645,15 +833,17 @@ export const ytmDirect = {
 
     const playlists: YTMPlaylistSummaryDTO[] = [];
     const seenPl = new Set<string>();
-    for (const two of walkCollect(plRes, "musicTwoRowItemRenderer", 50)) {
-      const parsed = parseTwoRowItem(two);
-      if (parsed.playlist && !seenPl.has(parsed.playlist.playlist_id)) {
-        seenPl.add(parsed.playlist.playlist_id);
-        playlists.push({
-          ...parsed.playlist,
-          track_count: null,
-          auto_mirror: false,
-        });
+    for (const source of [plRes, albumRes]) {
+      for (const two of walkCollect(source, "musicTwoRowItemRenderer", 60)) {
+        const parsed = parseTwoRowItem(two);
+        if (parsed.playlist && !seenPl.has(parsed.playlist.playlist_id)) {
+          seenPl.add(parsed.playlist.playlist_id);
+          playlists.push({
+            ...parsed.playlist,
+            track_count: null,
+            auto_mirror: false,
+          });
+        }
       }
     }
 
@@ -687,12 +877,18 @@ export const ytmDirect = {
       walkCollect(res, "musicDetailHeaderRenderer", 1)[0] ??
       null;
 
+    const headerCover = header ? extractThumbnails(header) : null;
+    const headerTitle = (header ? runsToText(header.title) : "") || "YouTube Music Playlist";
+
     const tracks: YTMTrackDTO[] = [];
     const seen = new Set<string>();
     for (const row of walkCollect(res, "musicResponsiveListItemRenderer", 200)) {
       const parsed = parseResponsiveTrack(row);
       if (parsed && !seen.has(parsed.video_id)) {
         seen.add(parsed.video_id);
+        if (!parsed.cover_url && headerCover) {
+          parsed.cover_url = headerCover;
+        }
         tracks.push(parsed);
       }
     }
@@ -700,9 +896,9 @@ export const ytmDirect = {
     const cleanId = browseId.startsWith("VL") ? browseId.slice(2) : browseId;
     return {
       playlist_id: cleanId,
-      title: (header ? runsToText(header.title) : "") || "YouTube Music Playlist",
+      title: headerTitle,
       description: header ? runsToText(header.description) || null : null,
-      cover_url: (header ? extractThumbnails(header) : null) ?? tracks[0]?.cover_url ?? null,
+      cover_url: headerCover ?? tracks[0]?.cover_url ?? null,
       track_count: tracks.length,
       auto_mirror: false,
       last_synced_at: null,
@@ -722,11 +918,7 @@ export const ytmDirect = {
         : rating === "DISLIKE"
           ? "/youtubei/v1/like/dislike"
           : "/youtubei/v1/like/removelike";
-    await postWebRemix(
-      endpoint,
-      { target: { videoId } },
-      session
-    );
+    await postWebRemix(endpoint, { target: { videoId } }, session);
   },
 
   async resolveAudioStream(videoId: string): Promise<ResolvedYtmAudioStream> {
@@ -736,25 +928,44 @@ export const ytmDirect = {
         url: cached.url,
         headers: cached.headers,
         mimeType: cached.mimeType,
+        durationSeconds: cached.durationSeconds,
         expiresAt: cached.expiresAt,
       };
     }
+
+    const visitorData = await getVisitorData();
+    const { hl, gl } = detectUserRegion();
 
     const attempts: {
       ua: string;
       client: Record<string, unknown>;
     }[] = [
       {
-        ua: IOS_CLIENT_UA,
+        ua: VISIONOS_UA,
         client: {
-          clientName: "IOS",
-          clientVersion: "20.10.4",
+          clientName: "VISIONOS",
+          clientVersion: "1.02",
+          deviceMake: "Apple",
+          deviceModel: "RealityDevice17,1",
+          osName: "visionOS",
+          osVersion: "26.5.23O471",
+          hl,
+          gl,
+          ...(visitorData ? { visitorData } : {}),
+        },
+      },
+      {
+        ua: IOS_PRODUCER_UA,
+        client: {
+          clientName: "IOS_PRODUCER",
+          clientVersion: "0.147.945",
           deviceMake: "Apple",
           deviceModel: "iPhone16,2",
           osName: "iPhone",
           osVersion: "18.3.2.22D82",
-          hl: "en",
-          gl: "US",
+          hl,
+          gl,
+          ...(visitorData ? { visitorData } : {}),
         },
       },
       {
@@ -767,8 +978,9 @@ export const ytmDirect = {
           androidSdkVersion: 32,
           osName: "Android",
           osVersion: "12L",
-          hl: "en",
-          gl: "US",
+          hl,
+          gl,
+          ...(visitorData ? { visitorData } : {}),
         },
       },
     ];
@@ -776,7 +988,7 @@ export const ytmDirect = {
     for (const attempt of attempts) {
       try {
         const res = await axios.post<JsonObj>(
-          `${YTM_ORIGIN}/youtubei/v1/player?prettyPrint=false`,
+          `${YT_WWW_ORIGIN}/youtubei/v1/player?prettyPrint=false`,
           {
             context: { client: attempt.client },
             videoId,
@@ -785,11 +997,14 @@ export const ytmDirect = {
             headers: {
               "User-Agent": attempt.ua,
               "Content-Type": "application/json",
+              ...(visitorData ? { "X-Goog-Visitor-Id": visitorData } : {}),
             },
             timeout: 12000,
           }
         );
 
+        const videoDetails = asObj(res.data.videoDetails);
+        const detailDuration = Number(videoDetails?.lengthSeconds);
         const streamingData = asObj(res.data.streamingData);
         const adaptive = asArr(streamingData?.adaptiveFormats)
           .map((f) => asObj(f))
@@ -803,44 +1018,55 @@ export const ytmDirect = {
 
         if (adaptive.length === 0) continue;
 
-        // iOS AVPlayer natively plays audio/mp4 (AAC .m4a); Android ExoPlayer plays both mp4 & opus/webm.
+        // Prefer audio/mp4 (AAC .m4a): natively supported by both Android ExoPlayer & iOS AVPlayer
         const mp4Formats = adaptive.filter((f) => String(f.mimeType).startsWith("audio/mp4"));
-        const pool =
-          Platform.OS === "ios" && mp4Formats.length > 0 ? mp4Formats : adaptive;
-
+        const pool = mp4Formats.length > 0 ? mp4Formats : adaptive;
         pool.sort((a, b) => {
           const ba = typeof a.bitrate === "number" ? a.bitrate : 0;
           const bb = typeof b.bitrate === "number" ? b.bitrate : 0;
           return bb - ba;
         });
 
-        const best = pool[0];
-        if (!best || typeof best.url !== "string") continue;
+        for (const candidate of pool) {
+          if (typeof candidate.url !== "string") continue;
+          const reachable = await probeStreamReachable(candidate.url, attempt.ua);
+          if (!reachable) continue;
 
-        const entry: CachedStreamEntry = {
-          videoId,
-          url: best.url,
-          headers: { "User-Agent": attempt.ua },
-          mimeType: String(best.mimeType ?? "audio/mp4"),
-          expiresAt: extractStreamExpiry(best.url),
-        };
-        streamCache.set(videoId, entry);
-        if (streamCache.size > 200) {
-          const oldestKey = streamCache.keys().next().value;
-          if (oldestKey) streamCache.delete(oldestKey);
+          const approxSec = Math.round(Number(candidate.approxDurationMs) / 1000);
+          const durationSeconds =
+            Number.isFinite(detailDuration) && detailDuration > 0
+              ? detailDuration
+              : Number.isFinite(approxSec) && approxSec > 0
+                ? approxSec
+                : undefined;
+
+          const entry: CachedStreamEntry = {
+            videoId,
+            url: candidate.url,
+            headers: { "User-Agent": attempt.ua },
+            mimeType: String(candidate.mimeType ?? "audio/mp4"),
+            durationSeconds,
+            expiresAt: extractStreamExpiry(candidate.url),
+          };
+          streamCache.set(videoId, entry);
+          if (streamCache.size > 200) {
+            const oldestKey = streamCache.keys().next().value;
+            if (oldestKey) streamCache.delete(oldestKey);
+          }
+
+          return {
+            url: entry.url,
+            headers: entry.headers,
+            mimeType: entry.mimeType,
+            durationSeconds: entry.durationSeconds,
+            expiresAt: entry.expiresAt,
+          };
         }
-
-        return {
-          url: entry.url,
-          headers: entry.headers,
-          mimeType: entry.mimeType,
-          expiresAt: entry.expiresAt,
-        };
       } catch {
         // Try next InnerTube client
       }
     }
 
-    throw new Error(`Could not resolve audio stream for track ${videoId}`);
+    throw new Error(`Could not resolve playable audio stream for track ${videoId}`);
   },
 };

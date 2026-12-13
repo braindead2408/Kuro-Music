@@ -211,7 +211,7 @@ export interface ResolvedPlaybackStream {
   url: string;
   headers?: Record<string, string>;
   userAgent?: string;
-  contentType?: string;
+  durationSeconds?: number;
 }
 
 export async function resolvePlaybackStream(
@@ -227,7 +227,7 @@ export async function resolvePlaybackStream(
       url: stream.url,
       headers: stream.headers,
       userAgent: stream.headers["User-Agent"],
-      contentType: stream.mimeType.split(";")[0]?.trim(),
+      durationSeconds: stream.durationSeconds,
     };
   }
   return { url: buildStreamUrl(track, quality) };

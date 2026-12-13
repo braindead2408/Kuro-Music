@@ -2,6 +2,7 @@ import React from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 import { Image } from "expo-image";
 import { CheckCircle2, Download, MoreVertical, Music2 } from "lucide-react-native";
+import { promptTrackManageActions } from "../services/trackActions";
 import { useAppStore } from "../store/useAppStore";
 import { formatDuration, theme } from "../theme/tokens";
 import type { UnifiedTrack } from "../types/music";
@@ -25,11 +26,12 @@ export const TrackRow: React.FC<TrackRowProps> = ({
 }) => {
   const isDownloaded = useAppStore((s) => Boolean(s.downloads[track.key]));
   const progress = useAppStore((s) => s.downloadProgress[track.key]);
+  const handleManage = onManagePress ?? (() => promptTrackManageActions(track));
 
   return (
     <Pressable
       onPress={onPress}
-      onLongPress={onLongPress ?? onManagePress}
+      onLongPress={onLongPress ?? handleManage}
       style={({ pressed }) => [
         styles.row,
         isActive && styles.activeRow,
@@ -76,13 +78,15 @@ export const TrackRow: React.FC<TrackRowProps> = ({
       </View>
 
       <View style={styles.right}>
-        <Text style={styles.duration}>{formatDuration(track.duration)}</Text>
+        {track.duration > 0 ? (
+          <Text style={styles.duration}>{formatDuration(track.duration)}</Text>
+        ) : null}
         {onDownloadPress && (
           <Pressable
             onPress={(e) => {
               e.stopPropagation();
-              if (isDownloaded && onManagePress) {
-                onManagePress();
+              if (isDownloaded) {
+                handleManage();
               } else {
                 onDownloadPress();
               }
@@ -99,18 +103,16 @@ export const TrackRow: React.FC<TrackRowProps> = ({
             )}
           </Pressable>
         )}
-        {onManagePress && (
-          <Pressable
-            onPress={(e) => {
-              e.stopPropagation();
-              onManagePress();
-            }}
-            hitSlop={10}
-            style={styles.actionBtn}
-          >
-            <MoreVertical size={17} color={theme.colors.text.muted} />
-          </Pressable>
-        )}
+        <Pressable
+          onPress={(e) => {
+            e.stopPropagation();
+            handleManage();
+          }}
+          hitSlop={10}
+          style={styles.actionBtn}
+        >
+          <MoreVertical size={17} color={theme.colors.text.muted} />
+        </Pressable>
       </View>
     </Pressable>
   );

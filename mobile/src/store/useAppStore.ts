@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import type { AmbientPalette, AppThemeId } from "../theme/tokens";
 import type { YTMDirectSession } from "../services/ytmDirect";
+import type { TrackManageOptions } from "../services/trackActions";
 import type {
   DownloadedTrackRecord,
   JamRoomState,
@@ -36,6 +37,9 @@ interface AppState {
   ytmAccountLabel: string | null;
   ytmSession: YTMDirectSession | null;
   ytmOnboardingDismissed: boolean;
+  creditsPopupShown: boolean;
+  playlistPickerTrack: UnifiedTrack | null;
+  trackActionSheet: { track: UnifiedTrack; opts?: TrackManageOptions } | null;
 
   localPlaylists: LocalPlaylistRecord[];
   localFavorites: Record<string, UnifiedTrack>;
@@ -68,6 +72,12 @@ interface AppState {
   setYtmAuthState: (connected: boolean, label?: string | null) => void;
   setYtmSession: (session: YTMDirectSession | null) => void;
   setYtmOnboardingDismissed: (dismissed: boolean) => void;
+  setCreditsPopupShown: (shown: boolean) => void;
+  setPlaylistPickerTrack: (track: UnifiedTrack | null) => void;
+  setTrackActionSheet: (
+    payload: { track: UnifiedTrack; opts?: TrackManageOptions } | null
+  ) => void;
+  updateTrackDuration: (key: string, duration: number) => void;
 
   // Standalone local library actions
   createLocalPlaylist: (name: string) => LocalPlaylistRecord;
@@ -110,6 +120,9 @@ export const useAppStore = create<AppState>()(
       ytmAccountLabel: null,
       ytmSession: null,
       ytmOnboardingDismissed: false,
+      creditsPopupShown: false,
+      playlistPickerTrack: null,
+      trackActionSheet: null,
 
       localPlaylists: [],
       localFavorites: {},
@@ -188,6 +201,19 @@ export const useAppStore = create<AppState>()(
         })),
       setYtmOnboardingDismissed: (ytmOnboardingDismissed) =>
         set({ ytmOnboardingDismissed }),
+      setCreditsPopupShown: (creditsPopupShown) => set({ creditsPopupShown }),
+      setPlaylistPickerTrack: (playlistPickerTrack) => set({ playlistPickerTrack }),
+      setTrackActionSheet: (trackActionSheet) => set({ trackActionSheet }),
+      updateTrackDuration: (key, duration) =>
+        set((state) => ({
+          currentTrack:
+            state.currentTrack?.key === key && state.currentTrack.duration <= 0
+              ? { ...state.currentTrack, duration }
+              : state.currentTrack,
+          queue: state.queue.map((t) =>
+            t.key === key && t.duration <= 0 ? { ...t, duration } : t
+          ),
+        })),
 
       createLocalPlaylist: (name) => {
         const record: LocalPlaylistRecord = {
@@ -294,6 +320,7 @@ export const useAppStore = create<AppState>()(
         ytmAccountLabel: state.ytmAccountLabel,
         ytmSession: state.ytmSession,
         ytmOnboardingDismissed: state.ytmOnboardingDismissed,
+        creditsPopupShown: state.creditsPopupShown,
         localPlaylists: state.localPlaylists,
         localFavorites: state.localFavorites,
         localHistory: state.localHistory,

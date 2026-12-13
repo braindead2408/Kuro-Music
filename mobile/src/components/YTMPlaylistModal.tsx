@@ -317,7 +317,7 @@ export const YTMPlaylistModal: React.FC<YTMPlaylistModalProps> = ({
                           onDownloadPress={() => offlineManager.downloadTrack(unified)}
                         />
                       </View>
-                      {ytmConnected && unified.ytmVideoId && (
+                      {!isStandaloneYtm && ytmConnected && unified.ytmVideoId && (
                         <Pressable
                           onPress={async () => {
                             try {

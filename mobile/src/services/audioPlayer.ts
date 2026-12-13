@@ -1,3 +1,4 @@
+import { Alert } from "react-native";
 import NetInfo from "@react-native-community/netinfo";
 import TrackPlayer, {
   AndroidAudioContentType,
@@ -11,6 +12,7 @@ import TrackPlayer, {
 } from "react-native-track-player";
 import { kuroApi, resolvePlaybackStream } from "../api/client";
 import { isStandaloneYtm } from "../config/variant";
+import { ytmDirect } from "./ytmDirect";
 import { useAppStore } from "../store/useAppStore";
 import { extractAmbientPalette } from "../theme/tokens";
 import type { QualityPreset, UnifiedTrack } from "../types/music";
@@ -81,39 +83,56 @@ async function resolveQualityForConnection(): Promise<QualityPreset> {
   return wifiQuality;
 }
 
+interface ResolvedTrackPair {
+  rntp: Track;
+  unified: UnifiedTrack;
+}
+
 async function toRNTPTrackAsync(
   track: UnifiedTrack,
   quality: QualityPreset
-): Promise<Track | null> {
+): Promise<ResolvedTrackPair | null> {
   const downloaded = useAppStore.getState().downloads[track.key];
   if (downloaded?.localUri) {
     return {
-      id: track.key,
-      url: downloaded.localUri,
-      title: track.title,
-      artist: track.artist,
-      album: track.album,
-      artwork: downloaded.coverLocalUri ?? track.coverUrl ?? undefined,
-      duration: track.duration > 0 ? track.duration : undefined,
-      kuroTrack: track,
-    } as Track & { kuroTrack: UnifiedTrack };
+      unified: track,
+      rntp: {
+        id: track.key,
+        url: downloaded.localUri,
+        title: track.title,
+        artist: track.artist,
+        album: track.album,
+        artwork: downloaded.coverLocalUri ?? track.coverUrl ?? undefined,
+        duration: track.duration > 0 ? track.duration : undefined,
+        kuroTrack: track,
+      } as Track & { kuroTrack: UnifiedTrack },
+    };
   }
 
   try {
     const resolved = await resolvePlaybackStream(track, quality);
+    const updatedDuration =
+      resolved.durationSeconds && resolved.durationSeconds > 0 && track.duration <= 0
+        ? resolved.durationSeconds
+        : track.duration;
+    const unified: UnifiedTrack =
+      updatedDuration !== track.duration ? { ...track, duration: updatedDuration } : track;
+
     return {
-      id: track.key,
-      url: resolved.url,
-      headers: resolved.headers,
-      userAgent: resolved.userAgent,
-      contentType: resolved.contentType,
-      title: track.title,
-      artist: track.artist,
-      album: track.album,
-      artwork: track.coverUrl ?? undefined,
-      duration: track.duration > 0 ? track.duration : undefined,
-      kuroTrack: track,
-    } as Track & { kuroTrack: UnifiedTrack };
+      unified,
+      rntp: {
+        id: unified.key,
+        url: resolved.url,
+        headers: resolved.headers,
+        userAgent: resolved.userAgent,
+        title: unified.title,
+        artist: unified.artist,
+        album: unified.album,
+        artwork: unified.coverUrl ?? undefined,
+        duration: unified.duration > 0 ? unified.duration : undefined,
+        kuroTrack: unified,
+      } as Track & { kuroTrack: UnifiedTrack },
+    };
   } catch {
     return null;
   }
@@ -122,11 +141,11 @@ async function toRNTPTrackAsync(
 async function resolveTracksBatch(
   tracks: UnifiedTrack[],
   quality: QualityPreset
-): Promise<(Track | null)[]> {
+): Promise<(ResolvedTrackPair | null)[]> {
   if (!isStandaloneYtm) {
     return Promise.all(tracks.map((t) => toRNTPTrackAsync(t, quality)));
   }
-  const results: (Track | null)[] = new Array(tracks.length).fill(null);
+  const results: (ResolvedTrackPair | null)[] = new Array(tracks.length).fill(null);
   let cursor = 0;
   const workerCount = Math.min(5, tracks.length);
   await Promise.all(
@@ -172,6 +191,12 @@ export const audioPlayer = {
         progressUpdateEventInterval: 1,
       });
       await TrackPlayer.setRepeatMode(RepeatMode.Off);
+      TrackPlayer.addEventListener(Event.PlaybackError, () => {
+        const curr = useAppStore.getState().currentTrack;
+        if (isStandaloneYtm && curr?.ytmVideoId) {
+          ytmDirect.invalidateStream(curr.ytmVideoId);
+        }
+      });
       startCrossfadeWatcher();
       playerInitialized = true;
     } catch (err) {
@@ -188,23 +213,72 @@ export const audioPlayer = {
     if (tracks.length === 0) return;
     await this.setup();
     const quality = await resolveQualityForConnection();
-    const resolved = await resolveTracksBatch(tracks, quality);
 
+    if (isStandaloneYtm) {
+      const safeStart = Math.max(0, Math.min(startIndex, tracks.length - 1));
+      const rotated = [
+        ...tracks.slice(safeStart),
+        ...tracks.slice(0, safeStart),
+      ].slice(0, 30);
+
+      const firstTrack = rotated[0];
+      if (!firstTrack) return;
+
+      const firstResolved = await toRNTPTrackAsync(firstTrack, quality);
+      if (firstResolved) {
+        await TrackPlayer.reset();
+        await TrackPlayer.add([firstResolved.rntp]);
+        await TrackPlayer.play();
+        useAppStore.getState().setQueue([firstResolved.unified]);
+        await this.syncActiveTrack(firstResolved.unified);
+
+        if (rotated.length > 1) {
+          const rest = await resolveTracksBatch(rotated.slice(1), quality);
+          const validRest = rest.filter((p): p is ResolvedTrackPair => p !== null);
+          if (validRest.length > 0 && useAppStore.getState().currentTrack?.key === firstResolved.unified.key) {
+            await TrackPlayer.add(validRest.map((p) => p.rntp));
+            useAppStore
+              .getState()
+              .setQueue([firstResolved.unified, ...validRest.map((p) => p.unified)]);
+          }
+        }
+        return;
+      }
+
+      // If starting track itself failed, resolve batch and play first valid
+      const fallbackResolved = (await resolveTracksBatch(rotated, quality)).filter(
+        (p): p is ResolvedTrackPair => p !== null
+      );
+      if (fallbackResolved.length === 0) {
+        Alert.alert("Playback Error", "Could not load an audio stream for this track.");
+        return;
+      }
+      await TrackPlayer.reset();
+      await TrackPlayer.add(fallbackResolved.map((p) => p.rntp));
+      await TrackPlayer.play();
+      useAppStore.getState().setQueue(fallbackResolved.map((p) => p.unified));
+      await this.syncActiveTrack(fallbackResolved[0]!.unified);
+      return;
+    }
+
+    const resolved = await resolveTracksBatch(tracks, quality);
     const rntpTracks: Track[] = [];
     const validUnified: UnifiedTrack[] = [];
     let mappedStartIndex = 0;
 
-    resolved.forEach((rt, idx) => {
-      const ut = tracks[idx];
-      if (!rt || !ut) return;
+    resolved.forEach((pair, idx) => {
+      if (!pair) return;
       if (idx === startIndex) {
         mappedStartIndex = rntpTracks.length;
       }
-      rntpTracks.push(rt);
-      validUnified.push(ut);
+      rntpTracks.push(pair.rntp);
+      validUnified.push(pair.unified);
     });
 
-    if (rntpTracks.length === 0) return;
+    if (rntpTracks.length === 0) {
+      Alert.alert("Playback Error", "Could not play selected track.");
+      return;
+    }
 
     await TrackPlayer.reset();
     await TrackPlayer.add(rntpTracks);
@@ -220,6 +294,46 @@ export const audioPlayer = {
 
   async playSingle(track: UnifiedTrack): Promise<void> {
     await this.playQueue([track], 0);
+  },
+
+  async playNext(track: UnifiedTrack): Promise<boolean> {
+    await this.setup();
+    const { queue, currentTrack } = useAppStore.getState();
+    if (!currentTrack || queue.length === 0) {
+      await this.playSingle(track);
+      return true;
+    }
+    const quality = await resolveQualityForConnection();
+    const resolved = await toRNTPTrackAsync(track, quality);
+    if (!resolved) {
+      Alert.alert("Playback Error", "Could not resolve audio stream for Play Next.");
+      return false;
+    }
+    const activeIdx = (await TrackPlayer.getActiveTrackIndex()) ?? 0;
+    const insertIdx = Math.min(activeIdx + 1, queue.length);
+    await TrackPlayer.add([resolved.rntp], insertIdx);
+    const nextQueue = [...queue];
+    nextQueue.splice(insertIdx, 0, resolved.unified);
+    useAppStore.getState().setQueue(nextQueue);
+    return true;
+  },
+
+  async addToQueue(track: UnifiedTrack): Promise<boolean> {
+    await this.setup();
+    const { queue, currentTrack } = useAppStore.getState();
+    if (!currentTrack || queue.length === 0) {
+      await this.playSingle(track);
+      return true;
+    }
+    const quality = await resolveQualityForConnection();
+    const resolved = await toRNTPTrackAsync(track, quality);
+    if (!resolved) {
+      Alert.alert("Playback Error", "Could not resolve audio stream to add to queue.");
+      return false;
+    }
+    await TrackPlayer.add([resolved.rntp]);
+    useAppStore.getState().setQueue([...queue, resolved.unified]);
+    return true;
   },
 
   async syncActiveTrack(track: UnifiedTrack): Promise<void> {

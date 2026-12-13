@@ -22,8 +22,8 @@ export const YTMWelcomeScreen: React.FC = () => {
         ]}
       >
         <View style={styles.hero}>
-          <KuroLogo size={72} />
-          <Text style={styles.title}>Kuro YT Music</Text>
+          <KuroLogo size={108} variant="lockup" />
+          <Text style={styles.title}>Kuro Music</Text>
           <Text style={styles.subtitle}>
             Minimalist YouTube Music streaming with HD artwork, synced lyrics, and offline playback.
           </Text>

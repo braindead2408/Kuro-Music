@@ -19,6 +19,7 @@ import {
 } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { kuroApi, mapYTMTrackToUnified } from "../api/client";
+import { KuroLogo } from "../components/KuroLogo";
 import { isStandaloneYtm } from "../config/variant";
 import { PlaylistLinkCard } from "../components/PlaylistLinkCard";
 import { TrackRow } from "../components/TrackRow";
@@ -158,7 +159,7 @@ export const YTMusicScreen: React.FC = () => {
       >
         <View style={styles.headerRow}>
           <View style={styles.titleWrap}>
-            <Disc3 size={24} color="#EF4444" />
+            <KuroLogo size={30} />
             <Text style={styles.title}>YT Music</Text>
           </View>
           <Pressable

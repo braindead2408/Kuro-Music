@@ -21,12 +21,19 @@ import {
 import { isStandaloneYtm } from "../config/variant";
 import { KuroLogo } from "../components/KuroLogo";
 import { TrackRow } from "../components/TrackRow";
+import { YTMPlaylistModal } from "../components/YTMPlaylistModal";
 import { audioPlayer } from "../services/audioPlayer";
 import { offlineManager } from "../services/offlineManager";
 import { promptTrackManageActions } from "../services/trackActions";
+import { detectUserRegion } from "../services/ytmDirect";
 import { getActiveProfile, useAppStore } from "../store/useAppStore";
 import { theme, useTheme } from "../theme/tokens";
-import type { PlayHistoryDTO, PlaylistDTO, UnifiedTrack } from "../types/music";
+import type {
+  PlayHistoryDTO,
+  PlaylistDTO,
+  UnifiedTrack,
+  YTMPlaylistDetailDTO,
+} from "../types/music";
 
 interface HomeScreenProps {
   onOpenSettings?: () => void;
@@ -45,8 +52,16 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const jamRoom = useAppStore((s) => s.jamRoom);
   const ytmConnected = useAppStore((s) => s.ytmConnected);
   const ytmAccountLabel = useAppStore((s) => s.ytmAccountLabel);
+  const localPlaylists = useAppStore((s) => s.localPlaylists);
+  const localHistory = useAppStore((s) => s.localHistory);
 
   const [recentTracks, setRecentTracks] = useState<UnifiedTrack[]>([]);
+  const [ytmTracks, setYtmTracks] = useState<UnifiedTrack[]>([]);
+  const [ytmCollections, setYtmCollections] = useState<
+    { playlist_id: string; title: string; subtitle?: string | null; cover_url?: string | null }[]
+  >([]);
+  const [activeYtmPlaylist, setActiveYtmPlaylist] = useState<YTMPlaylistDetailDTO | null>(null);
+  const [ytmPlaylistLoading, setYtmPlaylistLoading] = useState(false);
   const [history, setHistory] = useState<PlayHistoryDTO[]>([]);
   const [playlists, setPlaylists] = useState<PlaylistDTO[]>([]);
   const [refreshing, setRefreshing] = useState(false);
@@ -54,47 +69,143 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const [creatingPlaylist, setCreatingPlaylist] = useState(false);
 
   const profile = getActiveProfile();
+  const userRegion = useMemo(() => detectUserRegion().gl, []);
 
   const loadData = useCallback(async () => {
     if (offlineOnlyMode || (!isStandaloneYtm && !profile)) return;
     try {
-      if (isStandaloneYtm) {
-        const [hubRes, histRes, plRes] = await Promise.all([
-          kuroApi.getYtmHome().catch(() => null),
-          kuroApi.getPlayHistory(12).catch(() => []),
-          kuroApi.getPlaylists().catch(() => []),
-        ]);
-        const shelfTracks: UnifiedTrack[] = [];
-        const seen = new Set<string>();
-        for (const shelf of hubRes?.shelves ?? []) {
-          for (const t of shelf.tracks) {
-            if (!seen.has(t.video_id)) {
-              seen.add(t.video_id);
-              shelfTracks.push(mapYTMTrackToUnified(t));
-            }
+      const [hubRes, libRes, histRes, plRes, serverTracks] = await Promise.all([
+        kuroApi.getYtmHome().catch(() => null),
+        ytmConnected ? kuroApi.getYtmLibrary().catch(() => null) : Promise.resolve(null),
+        kuroApi.getPlayHistory(12).catch(() => []),
+        kuroApi.getPlaylists().catch(() => []),
+        isStandaloneYtm
+          ? Promise.resolve([])
+          : kuroApi.getLibraryTracks({ sort: "recent", limit: 15 }).catch(() => []),
+      ]);
+
+      const collectedYtm: UnifiedTrack[] = [];
+      const seenVid = new Set<string>();
+      for (const liked of libRes?.liked_songs ?? []) {
+        if (!seenVid.has(liked.video_id)) {
+          seenVid.add(liked.video_id);
+          collectedYtm.push(mapYTMTrackToUnified(liked));
+        }
+      }
+      for (const shelf of hubRes?.shelves ?? []) {
+        for (const t of shelf.tracks) {
+          if (!seenVid.has(t.video_id)) {
+            seenVid.add(t.video_id);
+            collectedYtm.push(mapYTMTrackToUnified(t));
           }
         }
-        setRecentTracks(shelfTracks.slice(0, 18));
-        setHistory(histRes);
-        setPlaylists(plRes);
-      } else {
-        const [tracksRes, histRes, plRes] = await Promise.all([
-          kuroApi.getLibraryTracks({ sort: "recent", limit: 15 }),
-          kuroApi.getPlayHistory(12),
-          kuroApi.getPlaylists(),
-        ]);
-        setRecentTracks(tracksRes);
-        setHistory(histRes);
-        setPlaylists(plRes);
       }
+      if (collectedYtm.length < 6) {
+        const fallbackSongs = await kuroApi
+          .searchYTM(ytmConnected ? "music mix" : "top hits", 16)
+          .catch(() => []);
+        for (const t of fallbackSongs) {
+          const vid = t.ytmVideoId ?? t.key;
+          if (!seenVid.has(vid)) {
+            seenVid.add(vid);
+            collectedYtm.push(t);
+          }
+        }
+      }
+
+      const collections: {
+        playlist_id: string;
+        title: string;
+        subtitle?: string | null;
+        cover_url?: string | null;
+      }[] = [];
+      const seenPl = new Set<string>();
+      if (ytmConnected && libRes?.playlists.length) {
+        for (const pl of libRes.playlists) {
+          if (!seenPl.has(pl.playlist_id)) {
+            seenPl.add(pl.playlist_id);
+            collections.push({
+              playlist_id: pl.playlist_id,
+              title: pl.title,
+              subtitle: pl.subtitle,
+              cover_url: pl.cover_url,
+            });
+          }
+        }
+      }
+      for (const shelf of hubRes?.shelves ?? []) {
+        for (const pl of shelf.playlists) {
+          if (!seenPl.has(pl.playlist_id)) {
+            seenPl.add(pl.playlist_id);
+            collections.push(pl);
+          }
+        }
+      }
+
+      setYtmTracks(collectedYtm.slice(0, 20));
+      setYtmCollections(collections.slice(0, 14));
+      setRecentTracks(isStandaloneYtm ? collectedYtm.slice(0, 20) : serverTracks);
+      setHistory(histRes);
+      setPlaylists(plRes);
     } catch {
       // Offline / transient network errors keep cached/empty view clean
     }
-  }, [offlineOnlyMode, profile]);
+  }, [offlineOnlyMode, profile, ytmConnected]);
+
+  const openYtmCollection = async (playlistId: string) => {
+    setYtmPlaylistLoading(true);
+    try {
+      const detail = await kuroApi.getYtmPlaylistDetail(playlistId);
+      setActiveYtmPlaylist(detail);
+    } catch {
+      Alert.alert("Error", "Could not load album or playlist.");
+    } finally {
+      setYtmPlaylistLoading(false);
+    }
+  };
 
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    if (!isStandaloneYtm) return;
+    setPlaylists(
+      localPlaylists.map((pl) => ({
+        id: pl.id,
+        user_id: "local",
+        name: pl.name,
+        description: "Local YouTube Music playlist",
+        is_public: false,
+        item_count: pl.tracks.length,
+        cover_urls: pl.tracks
+          .map((t) => t.coverUrl)
+          .filter((u): u is string => Boolean(u))
+          .slice(0, 4),
+        created_at: pl.createdAt,
+        updated_at: pl.createdAt,
+      }))
+    );
+  }, [localPlaylists]);
+
+  useEffect(() => {
+    if (!isStandaloneYtm) return;
+    const nowIso = new Date().toISOString();
+    setHistory(
+      localHistory.slice(0, 12).map((t, idx) => ({
+        id: idx + 1,
+        source_type: t.sourceType,
+        track_id: t.trackId ?? null,
+        ytm_video_id: t.ytmVideoId ?? null,
+        title: t.title,
+        artist: t.artist,
+        album: t.album,
+        duration: t.duration,
+        cover_url: t.coverUrl ?? null,
+        played_at: nowIso,
+      }))
+    );
+  }, [localHistory]);
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -221,8 +332,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   };
 
   return (
+    <View style={[styles.root, { backgroundColor: activeTheme.colors.bg.base }]}>
     <ScrollView
-      style={[styles.root, { backgroundColor: activeTheme.colors.bg.base }]}
+      style={styles.root}
       contentContainerStyle={{
         paddingTop: insets.top + 16,
         paddingBottom: 170,
@@ -342,6 +454,48 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         </>
       )}
 
+      {/* Albums & Playlists (Logged-in YT Music library or Regional mixes) */}
+      {!offlineOnlyMode && ytmCollections.length > 0 && (
+        <>
+          <Text style={[styles.sectionTitle, { marginTop: 22 }]}>
+            {ytmConnected
+              ? "Your Albums & Playlists"
+              : `Top Mixes (${userRegion})`}
+          </Text>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.horizontalRow}
+          >
+            {ytmCollections.map((pl) => (
+              <Pressable
+                key={pl.playlist_id}
+                onPress={() => openYtmCollection(pl.playlist_id)}
+                style={styles.continueCard}
+              >
+                {pl.cover_url ? (
+                  <Image
+                    source={{ uri: pl.cover_url }}
+                    style={styles.continueCover}
+                    contentFit="cover"
+                  />
+                ) : (
+                  <View style={[styles.continueCover, styles.coverFallback]}>
+                    <Music2 size={24} color={theme.colors.text.muted} />
+                  </View>
+                )}
+                <Text numberOfLines={1} style={styles.continueTitle}>
+                  {pl.title}
+                </Text>
+                <Text numberOfLines={1} style={styles.continueArtist}>
+                  {pl.subtitle || (ytmConnected ? "YouTube Music" : `${userRegion} Charts`)}
+                </Text>
+              </Pressable>
+            ))}
+          </ScrollView>
+        </>
+      )}
+
       {/* Playlists */}
       <View style={styles.sectionHeader}>
         <Text style={styles.sectionTitle}>
@@ -375,7 +529,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         <View style={styles.emptyCard}>
           <Disc size={22} color={theme.colors.text.muted} />
           <Text style={styles.emptyText}>
-            Create unified playlists mixing local FLACs and YouTube Music tracks.
+            {isStandaloneYtm
+              ? "Tap New or use a song's ⋮ menu to create your own playlists."
+              : "Create unified playlists mixing local FLACs and YouTube Music tracks."}
           </Text>
         </View>
       ) : (
@@ -410,10 +566,17 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         {offlineOnlyMode
           ? "Downloaded Library"
           : isStandaloneYtm
-            ? "Recommended on YT Music"
+            ? ytmConnected
+              ? "Recommended for You"
+              : `Top Songs in ${userRegion}`
             : "Recently Added to Server"}
       </Text>
-      {(offlineOnlyMode ? downloadedTracks : recentTracks).map((track, idx, arr) => (
+      {(offlineOnlyMode
+        ? downloadedTracks
+        : recentTracks.length > 0
+          ? recentTracks
+          : ytmTracks
+      ).map((track, idx, arr) => (
         <TrackRow
           key={track.key}
           track={track}
@@ -432,7 +595,33 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           }
         />
       ))}
+
+      {!offlineOnlyMode && !isStandaloneYtm && recentTracks.length > 0 && ytmTracks.length > 0 && (
+        <>
+          <Text style={[styles.sectionTitle, { marginTop: 22 }]}>
+            {ytmConnected ? "Recommended on YT Music" : `Top Songs in ${userRegion}`}
+          </Text>
+          {ytmTracks.slice(0, 12).map((track, idx, arr) => (
+            <TrackRow
+              key={`home-ytm-${track.key}`}
+              track={track}
+              isActive={currentTrack?.key === track.key}
+              onPress={() => audioPlayer.playQueue(arr, idx)}
+              onDownloadPress={() => offlineManager.downloadTrack(track)}
+            />
+          ))}
+        </>
+      )}
     </ScrollView>
+
+      <YTMPlaylistModal
+        visible={Boolean(activeYtmPlaylist) || ytmPlaylistLoading}
+        playlist={activeYtmPlaylist}
+        loading={ytmPlaylistLoading}
+        onClose={() => setActiveYtmPlaylist(null)}
+        onPlaylistUpdated={setActiveYtmPlaylist}
+      />
+    </View>
   );
 };
 

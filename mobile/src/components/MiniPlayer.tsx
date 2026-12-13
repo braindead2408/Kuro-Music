@@ -23,9 +23,11 @@ export const MiniPlayer: React.FC = () => {
   if (!currentTrack) return null;
 
   const isPlaying = playbackState.state === State.Playing;
+  const effectiveDuration =
+    progress.duration > 0 ? progress.duration : currentTrack.duration;
   const pct =
-    progress.duration > 0
-      ? Math.min(100, Math.max(0, (progress.position / progress.duration) * 100))
+    effectiveDuration > 0
+      ? Math.min(100, Math.max(0, (progress.position / effectiveDuration) * 100))
       : 0;
   const accentColor = dynamicAlbumGlow
     ? ambientPalette.primary

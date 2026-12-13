@@ -1,14 +1,17 @@
 import React, { useEffect, useState } from "react";
-import { Modal, View } from "react-native";
+import { BackHandler, StyleSheet, View } from "react-native";
 import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
 import { DarkTheme, NavigationContainer } from "@react-navigation/native";
 import { StatusBar } from "expo-status-bar";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import TrackPlayer, { Event, useTrackPlayerEvents } from "react-native-track-player";
+import { AddToPlaylistModal } from "./src/components/AddToPlaylistModal";
+import { CreditsModal } from "./src/components/CreditsModal";
 import { GlassTabBar } from "./src/components/GlassTabBar";
 import { MiniPlayer } from "./src/components/MiniPlayer";
 import { NowPlayingSheet } from "./src/components/NowPlayingSheet";
+import { TrackActionsModal } from "./src/components/TrackActionsModal";
 import { ConnectScreen } from "./src/screens/ConnectScreen";
 import { HomeScreen } from "./src/screens/HomeScreen";
 import { JamSessionModal } from "./src/screens/JamSessionScreen";
@@ -43,6 +46,15 @@ const MainShell: React.FC<{ onOpenConnect: () => void }> = ({ onOpenConnect }) =
   const activeTheme = useTheme();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [jamOpen, setJamOpen] = useState(false);
+
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      setSettingsOpen(false);
+      return true;
+    });
+    return () => sub.remove();
+  }, [settingsOpen]);
 
   useTrackPlayerEvents([Event.PlaybackActiveTrackChanged], async (event) => {
     if (event.track && "kuroTrack" in event.track) {
@@ -106,31 +118,31 @@ const MainShell: React.FC<{ onOpenConnect: () => void }> = ({ onOpenConnect }) =
       <MiniPlayer />
       <NowPlayingSheet />
 
-      <Modal
-        visible={settingsOpen}
-        animationType="slide"
-        onRequestClose={() => setSettingsOpen(false)}
-      >
-        <SettingsScreen
-          onOpenConnect={() => {
-            setSettingsOpen(false);
-            onOpenConnect();
-          }}
-          onOpenJam={
-            isStandaloneYtm
-              ? undefined
-              : () => {
-                  setSettingsOpen(false);
-                  setJamOpen(true);
-                }
-          }
-          onClose={() => setSettingsOpen(false)}
-        />
-      </Modal>
+      {settingsOpen && (
+        <View style={[StyleSheet.absoluteFill, { zIndex: 50, elevation: 24 }]}>
+          <SettingsScreen
+            onOpenConnect={() => {
+              setSettingsOpen(false);
+              onOpenConnect();
+            }}
+            onOpenJam={
+              isStandaloneYtm
+                ? undefined
+                : () => {
+                    setSettingsOpen(false);
+                    setJamOpen(true);
+                  }
+            }
+            onClose={() => setSettingsOpen(false)}
+          />
+        </View>
+      )}
 
       {!isStandaloneYtm && (
         <JamSessionModal visible={jamOpen} onClose={() => setJamOpen(false)} />
       )}
+      <TrackActionsModal />
+      <AddToPlaylistModal />
     </View>
   );
 };
@@ -181,6 +193,7 @@ export default function App() {
             <MainShell onOpenConnect={() => setShowConnectModal(true)} />
           )}
         </NavigationContainer>
+        <CreditsModal />
       </SafeAreaProvider>
     </GestureHandlerRootView>
   );
